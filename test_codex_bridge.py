@@ -844,7 +844,9 @@ class DeliveryEvidenceTests(BridgeTests):
         self.bridge.dispatch_due()
         self.assertEqual(1, self.sends())
         self.assertEqual(("uncertain", "delivery_unconfirmed"), (self.state(), self.bridge.status()[0]["error"]))
-        self.assertNotIn("429", json.dumps(self.bridge.status()))
+        status = json.dumps(self.bridge.status())
+        for detail in ("HTTP 429", "Too Many Requests", "private body"):   # not "429": a timestamp may contain it
+            self.assertNotIn(detail, status)
         self.assertIn("delivery_unconfirmed", self.diagnose()["reasons"])
 
     def test_unavailable_desktop_is_known_unsent_and_its_gaps_are_reported(self):
