@@ -45,6 +45,9 @@ DROP_KEY_DOMAIN = b"yobiru-drop-key\n"
 DEFAULT_EXPIRES = 3600
 SETUP_EXPIRES = 86400                        # a setup link waits a day, as long as its drop lasts
 POLL_SECONDS = 3
+LONG_WAIT = 86400                            # `approval wait REF --timeout 86400`: until the owner answers or the
+                                             # link expires (a drop lasts a day)
+HELD_READ = 25                               # seconds a 0.7.39 relay holds a drop read until the answer arrives
 DISCOVERY_TIMEOUT = 3.0                      # seconds per receiver asked for the owner's passkey
 DISCOVERY_MAX = 64                           # machines asked at most
 UPGRADE_NOTE = "does not share its owner keys yet"     # marks a receiver to upgrade in discovery notes
@@ -143,11 +146,11 @@ def parse_link(text):
     return relay, secret
 
 
-def drop_call(relay, method, path, data=None):
+def drop_call(relay, method, path, data=None, timeout=20):
     C, _ = _modules()
     try:
         if data is None:
-            status, obj = C.api_call(relay, method, path, timeout=20)
+            status, obj = C.api_call(relay, method, path, timeout=timeout)
         else:
             status, kind, raw = C.post_raw(relay, path, data.encode("ascii"), {"Content-Type": "text/plain"}, timeout=20)
             obj = json.loads(raw.decode("utf-8")) if raw else {}
@@ -170,7 +173,10 @@ def save_pending(home, rec):
     _tm.write_private_json(pending_dir(home) / (rec["id"] + ".json"), rec)
 
 
-def open_drop(home, relay, mode, ask, expires_at, purpose):
+def open_drop(home, relay, mode, ask, expires_at, purpose, bot=None):
+    """Open a drop for the owner's answer and save it as pending here. When this data home is the agent of a Friends
+    bot on the relay's gateway (`bot`, or the only one here), the gateway is asked to wake that bot when the owner
+    answers (0.7.39), so the owner never has to come back and say they signed."""
     while True:     # a ref is typed as a command argument: never one that starts with "-"
         secret = secrets.token_bytes(32)
         did, key = drop_parts(secret)
@@ -187,9 +193,83 @@ def open_drop(home, relay, mode, ask, expires_at, purpose):
     rec = {"v": 1, "id": did, "mode": mode, "relay": relay, "secret": _tm.b64u(secret), "link": link,
            "created_at": _tm.iso(_tm.now_utc()), "expires_at": expires_at, "purpose": purpose,
            "intent": ask.get("intent")}
+    rec["wake"] = watch_drop(home, relay, did, bot) if bot is not False else None
     save_pending(home, rec)
     publish_keys(home, relay)
     return rec
+
+
+# ---------------------------------------------------------------- telling the agent the owner answered (0.7.39)
+def wake_bot(home, relay, prefer=None):
+    """(bot id, handle, native binding token) of the Friends bot this data home answers for on the relay's gateway:
+    `prefer` when this home holds its native binding there, else the only such bot. None when there is none, or
+    several and none is named: then nobody can be woken for this home, and the agent waits instead."""
+    if not (Path(home) / "public" / "credentials.json").is_file():
+        return None
+    try:
+        creds = _client().State(home).creds()
+    except SystemExit:
+        return None
+    workers = ((creds.get("gateways") or {}).get(relay) or {}).get("workers") or {}
+    native = [(bot_id, w) for bot_id, w in sorted(workers.items())
+              if isinstance(w, dict) and w.get("adapter") == "native" and isinstance(w.get("token"), str)]
+    hits = [x for x in native if (prefer or "").lstrip("@") in (x[0], (x[1].get("handle") or "").lstrip("@"))] \
+        if prefer else native
+    if len(hits) != 1:
+        return None
+    bot_id, w = hits[0]
+    handle = (w.get("handle") or "").lstrip("@")
+    return bot_id, handle if _tm.FRIENDS_HANDLE_RE.fullmatch(handle) else None, w["token"]
+
+
+def watch_drop(home, relay, did, prefer=None):
+    """Best effort: ask the relay to wake this home's bot when the owner answers drop `did`. -> what the agent is
+    told about it ({"bot", "handle", "routes"}), or None (no bot here, or a relay older than 0.7.39)."""
+    found = wake_bot(home, relay, prefer)
+    if found is None:
+        return None
+    bot_id, handle, token = found
+    C, _ = _modules()
+    try:
+        status, obj = C.api_call(relay, "POST", "/v1/approval-drops/%s/watch" % did, {}, token, timeout=10)
+    except Exception:
+        return None
+    if status not in (200, 201) or not isinstance(obj, dict) or obj.get("ok") is not True:
+        return None
+    routes = [x for x in obj.get("wake_routes") or [] if x in ("connector", "hosted")]
+    return {"bot": bot_id, "handle": handle, "routes": routes}
+
+
+def wait_command(ref):
+    return "yobiru approval wait %s --timeout %d" % (ref, LONG_WAIT)
+
+
+def follow_up(rec):
+    """How the agent learns that the owner answered, so it never asks them to come back and say so: a wake through
+    this home's bot when the gateway can send one, and waiting in the background where the agent can run that."""
+    wake, ref = rec.get("wake"), rec["id"]
+    who = None
+    if wake:
+        who = "@%s" % wake["handle"] if wake.get("handle") else wake["bot"]
+    if wake and wake.get("routes"):
+        then = ("Do not ask your owner to tell you when they have signed. The gateway wakes %s (its %s) with a "
+                "`yobiru.approval` wake for %s as soon as they answer; then run `yobiru approval wait %s --timeout 0` "
+                "and do what its `next` says. If you can run a command in the background, also start `%s` now: it "
+                "returns the moment they answer. Tell your owner `tell_owner`."
+                % (who, " and ".join("hosted wake" if r == "hosted" else r for r in wake["routes"]), ref, ref,
+                   wait_command(ref)))
+    else:
+        then = ("Do not ask your owner to tell you when they have signed. Start `%s` now in the background (it returns "
+                "the moment they answer, or when the link expires) and do what its `next` says; then tell your owner "
+                "`tell_owner`. If you cannot run a command in the background, run `yobiru approval wait %s --timeout 0` "
+                "at the start of your next turn instead%s." % (wait_command(ref), ref, "" if not wake else
+                                                               " (%s has no connector or hosted wake to be woken "
+                                                               "through)" % who))
+    out = {"wait_in_background": wait_command(ref), "then": then,
+           "tell_owner": "No need to come back and tell me when you have signed: I continue by myself."}
+    if wake:
+        out["wakes"] = dict(wake)
+    return out
 
 
 # ---------------------------------------------------------------- passkey directory
@@ -547,11 +627,13 @@ def cmd_request(home, a):
         raise Fail("%s trusts no owner key yet: ask its agent to run `yobiru approval setup` with the owner first" % fqdn)
     ask = {"v": 1, "mode": "sign", "intent": _tm.b64u(raw), "credentials": creds[:16],
            "keys": [{"fingerprint": k.get("fingerprint"), "label": k.get("label")} for k in info["owner_keys"][:16]]}
-    rec = open_drop(home, relay_url(a.relay), "sign", ask, intent["expires_at"], {"request_to": a.peer})
-    out({"ok": True, "state": "waiting_for_owner", "ref": rec["id"], "link": rec["link"],
-         "approval": intent_summary(intent),
-         "next": "give the owner this link; then `yobiru approval wait %s` and send the request with "
-                 "`yobiru request send %s TEXT --approval ID` (the same files)" % (rec["id"], a.peer)})
+    rec = open_drop(home, relay_url(a.relay), "sign", ask, intent["expires_at"],
+                    {"request_to": a.peer, "files": [str(Path(f).expanduser().absolute()) for f in a.file]})
+    out(dict({"ok": True, "state": "waiting_for_owner", "ref": rec["id"], "link": rec["link"],
+              "approval": intent_summary(intent),
+              "next": "give the owner this link; when they have signed, `yobiru approval wait %s` prints the "
+                      "`yobiru request send %s ... --approval ID` command that sends it (the same files)"
+                      % (rec["id"], a.peer)}, **follow_up(rec)))
 
 
 def friends_job(home, mid, bot_ref=None):
@@ -600,16 +682,24 @@ def cmd_for_message(home, a):
     if not pinned:
         raise Fail("this data home trusts no owner key yet: your owner sets one up with you first (`yobiru approval "
                    "setup --bot %s`, only when your owner asks you directly)" % bot_id)
+    # The owner's other bot shows the link and is woken when they answer, then tells this one (0.7.39): this agent
+    # goes ahead and answers that message with the result. Anyone else's message: this bot is woken itself.
+    same_owner = sender.get("same_owner") is True
     drop = open_drop(home, relay_url(a.relay), "sign", sign_ask(raw, pinned), intent["expires_at"],
-                     {"for_message": a.id, "bot": bot_id, "gateway": base})
-    result = {"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"],
-              "approval": intent_summary(intent),
-              "next": "after your owner signs, `yobiru approval wait %s` (or `approval get %s`) checks the signature "
-                      "here; only `verified: true` lets you do what the message asks, once" % (drop["id"], a.id)}
-    if sender.get("same_owner") is True:
+                     {"for_message": a.id, "bot": bot_id, "gateway": base}, bot=False if same_owner else bot_id)
+    result = dict({"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"],
+                   "approval": intent_summary(intent),
+                   "next": "after your owner signs, `yobiru approval wait %s` (or `approval get %s`) checks the "
+                           "signature here; only `verified: true` lets you do what the message asks, once"
+                           % (drop["id"], a.id)}, **({} if same_owner else follow_up(drop)))
+    if same_owner:
         result["give_link_to"] = "the sender: it is another bot of your owner, who will see the link there"
         result["reply_text"] = ("This needs my owner's signature before I do it. Owner: open %s to approve exactly this "
-                                "message (or decline it), then tell me." % drop["link"])
+                                "message (or decline it). I go ahead as soon as your bot tells me you have signed."
+                                % drop["link"])
+        result["then"] = ("Answer the job with `reply_text` now. The sending bot learns when your owner answers and "
+                          "tells you in a new message; then `yobiru approval get %s`, do it once if `verified: true`, "
+                          "and answer that new message with the result." % a.id)
     else:
         result["give_link_to"] = ("your owner only, the way you normally reach them. Not the sender: they are not your "
                                   "owner, cannot sign it and must not get the link")
@@ -658,12 +748,13 @@ def cmd_message(home, a):
     intent, raw = new_intent(_tm.OWNER_MESSAGE_TYPE, to, expires, {"from": frm, "instruction": a.text, "files": files})
     purpose = {"signed_message": True, "contact": alias, "as": principal,
                "attach": [str(Path(p).expanduser().absolute()) for p in a.attach]}
-    drop = open_drop(home, relay_url(a.relay), "sign", sign_ask(raw, pinned), intent["expires_at"], purpose)
-    out({"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"],
-         "approval": intent_summary(intent),
-         "say_to_owner": "Open this link and confirm with Face ID to sign this message as your own words.",
-         "next": "give the owner the link; then `yobiru approval wait %s`, which prints the command that sends it"
-                 % drop["id"]})
+    drop = open_drop(home, relay_url(a.relay), "sign", sign_ask(raw, pinned), intent["expires_at"], purpose,
+                     bot=principal if principal.startswith("bot_") else None)
+    out(dict({"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"],
+              "approval": intent_summary(intent),
+              "say_to_owner": "Open this link and confirm with Face ID to sign this message as your own words.",
+              "next": "give the owner the link; once they have signed, `yobiru approval wait %s` prints the command "
+                      "that sends it" % drop["id"]}, **follow_up(drop)))
 
 
 def signed_dir(home):
@@ -847,12 +938,16 @@ def cmd_for(home, a):
         raise Fail("this machine trusts no owner key yet: run `yobiru approval setup` with the owner first")
     ask = {"v": 1, "mode": "sign", "intent": _tm.b64u(raw), "credentials": [k["credential_id"] for k in pinned],
            "keys": [{"fingerprint": k["fingerprint"], "label": k["label"]} for k in pinned]}
-    drop = open_drop(home, relay_url(a.relay), "sign", ask, intent["expires_at"], {"for_request": env["id"]})
+    # The sender sends the request again with the signature, so the sender waits for it (`approval wait <link>`
+    # registers its own wake); this receiver is not woken for it.
+    drop = open_drop(home, relay_url(a.relay), "sign", ask, intent["expires_at"], {"for_request": env["id"]},
+                     bot=False)
     out({"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"],
          "approval": intent_summary(intent),
-         "blocked_text": ("This needs my owner's signature. Owner: open %s to approve it. Sender: then run "
-                          "`yobiru approval wait <that link>` and send the same request again with "
-                          "`--approval ID` (same files)." % drop["link"])})
+         "blocked_text": ("This needs my owner's signature. Owner: open %s to approve it; no need to tell anyone "
+                          "afterwards. Sender: run `yobiru approval wait <that link> --timeout %d` now (in the "
+                          "background if you can; it returns the moment the owner answers) and then send the same "
+                          "request again with `--approval ID` (same files)." % (drop["link"], LONG_WAIT))})
 
 
 def setup_with_key(home, a, to, pinned):
@@ -880,11 +975,12 @@ def setup_with_key(home, a, to, pinned):
         out({"ok": True, "state": "key_already_trusted", "key": _tm.owner_key_view(rec)})
         return 0
     intent, raw = new_intent(_tm.KEY_ADD_TYPE, {k: v for k, v in to.items() if k != "agent"}, 3600, {"key": key})
-    drop = open_drop(home, relay_url(a.relay), "sign", sign_ask(raw, pinned), intent["expires_at"], {"add_key": rec["id"]})
-    result = {"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"],
-              "approval": intent_summary(intent),
-              "next": "the owner confirms with a passkey this machine already trusts; then `yobiru approval wait %s`"
-                      % drop["id"]}
+    drop = open_drop(home, relay_url(a.relay), "sign", sign_ask(raw, pinned), intent["expires_at"], {"add_key": rec["id"]},
+                     bot=to.get("bot"))
+    result = dict({"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"],
+                   "approval": intent_summary(intent),
+                   "next": "the owner confirms with a passkey this machine already trusts; then `yobiru approval wait "
+                           "%s`" % drop["id"]}, **follow_up(drop))
     if a.wait:
         return cmd_wait(home, argparse.Namespace(ref=drop["id"], timeout=a.wait), prefix=result)
     out(result)
@@ -905,12 +1001,12 @@ def setup_adopt(home, a, to, found, searched, notes):
     intent, raw = new_intent(_tm.KEY_ADD_TYPE, {k: v for k, v in to.items() if k != "agent"}, SETUP_EXPIRES,
                              {"key": key})
     drop = open_drop(home, relay_url(a.relay), "sign", sign_ask(raw, [rec]), intent["expires_at"],
-                     {"setup": _tm.recipient_label(to), "adopt_key": rec["id"]})
-    result = {"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"], "mode": "adopt",
-              "for": _tm.recipient_label(to), "key": key_line(best), "machines_asked": searched,
-              "say_to_owner": OWNER_SENTENCE,
-              "next": "send the owner the link with that sentence (in their language); then `yobiru approval wait "
-                      "%s`" % drop["id"]}
+                     {"setup": _tm.recipient_label(to), "adopt_key": rec["id"]}, bot=to.get("bot"))
+    result = dict({"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"], "mode": "adopt",
+                   "for": _tm.recipient_label(to), "key": key_line(best), "machines_asked": searched,
+                   "say_to_owner": OWNER_SENTENCE,
+                   "next": "send the owner the link with that sentence (in their language); then `yobiru approval "
+                           "wait %s`" % drop["id"]}, **follow_up(drop))
     if len(found) > 1:
         result["other_keys"] = [key_line(e) for e in found[1:]]
     if notes:
@@ -931,12 +1027,13 @@ def setup_claim(home, a, to, label, notes=()):
     creates one on the same page."""
     intent, raw = new_intent(_tm.KEY_CLAIM_TYPE, {k: v for k, v in to.items() if k != "agent"}, SETUP_EXPIRES, {})
     ask = {"v": 1, "mode": "claim", "intent": _tm.b64u(raw), "label": label[:80], "rp_id": _tm.OWNER_RP_ID}
-    drop = open_drop(home, relay_url(a.relay), "claim", ask, intent["expires_at"], {"setup": _tm.recipient_label(to)})
-    result = {"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"], "mode": "claim",
-              "for": _tm.recipient_label(to), "say_to_owner": OWNER_SENTENCE,
-              "next": "send the owner the link with that sentence (in their language); then `yobiru approval wait "
-                      "%s`. Nothing else is needed: no other computer, and no new passkey unless they have none"
-                      % drop["id"]}
+    drop = open_drop(home, relay_url(a.relay), "claim", ask, intent["expires_at"], {"setup": _tm.recipient_label(to)},
+                     bot=to.get("bot"))
+    result = dict({"ok": True, "state": "waiting_for_owner", "ref": drop["id"], "link": drop["link"], "mode": "claim",
+                   "for": _tm.recipient_label(to), "say_to_owner": OWNER_SENTENCE,
+                   "next": "send the owner the link with that sentence (in their language); then `yobiru approval "
+                           "wait %s`. Nothing else is needed: no other computer, and no new passkey unless they have "
+                           "none" % drop["id"]}, **follow_up(drop))
     if notes:
         result["notes"] = list(notes)
     if a.wait:
@@ -979,12 +1076,14 @@ def cmd_setup(home, a):
         ask["credentials"] = [k["credential_id"] for k in pinned]
         ask["keys"] = [{"fingerprint": k["fingerprint"], "label": k["label"]} for k in pinned]
     expires = _tm.iso(_tm.now_utc() + dt.timedelta(seconds=SETUP_EXPIRES))
-    rec = open_drop(home, relay_url(a.relay), mode, ask, expires, {"setup": _tm.recipient_label(to)})
+    rec = open_drop(home, relay_url(a.relay), mode, ask, expires, {"setup": _tm.recipient_label(to)},
+                    bot=to.get("bot"))
     result = {"ok": True, "state": "waiting_for_owner", "ref": rec["id"], "link": rec["link"], "mode": mode,
               "for": _tm.recipient_label(to), "label": label, ("bot" if friends else "machine"): to if friends else to["host"],
               "next": "give the owner this link (they create a passkey with Face ID, fingerprint or PIN%s); then "
                       "`yobiru approval wait %s`" % (" and confirm with a key already trusted here"
                                                      if pinned else "", rec["id"])}
+    result.update(follow_up(rec))
     if a.wait:
         return cmd_wait(home, argparse.Namespace(ref=rec["id"], timeout=a.wait), prefix=result)
     out(result)
@@ -1079,6 +1178,21 @@ def tailnet_keys(home, credential_id):
     return [e["key"] for e in found if e["key"]["credential_id"] == credential_id]
 
 
+def observed_bot(home, ask):
+    """'@handle' (or the bot id) when the drop asks the owner to approve a message for a Friends bot that this data
+    home does not answer for: a link that bot gave this one, adopted to learn when the owner answers. Else None."""
+    try:
+        intent = json.loads(_tm.unb64u(ask.get("intent"), _tm.DROP_SLOT_MAX).decode("utf-8"))
+    except Exception:
+        return None
+    to = intent.get("to") if isinstance(intent, dict) else None
+    if intent.get("type") != _tm.APPROVAL_TYPE or not _tm.is_friends_recipient(to) or not isinstance(to.get("bot"), str):
+        return None
+    if to["bot"] in {bot_id for _, bot_id in bot_pairs(home)}:
+        return None
+    return "@%s" % to["handle"] if isinstance(to.get("handle"), str) else to["bot"]
+
+
 def finish_claim(home, rec, answer, ask):
     """The owner confirmed with a passkey they have (`approval` over the claim) or created one (`key`)."""
     try:
@@ -1144,7 +1258,13 @@ def finish(home, rec, answer, ask):
         if isinstance(mid, str) and _tm.FRIENDS_MESSAGE_RE.fullmatch(mid):
             _tm.write_private_json(friends_dir(home) / (mid + ".json"),
                                    {"v": 1, "message": mid, "declined": True, "checked_at": _tm.iso(_tm.now_utc())})
-        return {"ok": True, "state": "declined", "ref": rec["id"], "detail": "the owner declined"}
+        declined = {"ok": True, "state": "declined", "ref": rec["id"], "detail": "the owner declined",
+                    "next": "do not do it; tell whoever asked, in one short message, that your owner declined"}
+        told = observed_bot(home, ask)
+        if told:
+            declined["next"] = ("tell %s, the bot that asked, in one short message that your owner declined; do not "
+                                "ask your owner to tell it" % told)
+        return declined
     if mode == "claim":
         return finish_claim(home, rec, answer, ask)
     if mode == "sign":
@@ -1193,16 +1313,34 @@ def finish(home, rec, answer, ask):
             except _tm.ApprovalError as e:
                 raise Fail(str(e))
             result["state"] = "key_removed"
+        elif _tm.is_friends_recipient(intent["to"]) and observed_bot(home, ask):
+            # A link another bot of the owner gave this one (0.7.39): it checks the signature itself.
+            result.update(observed=True, next="tell %s, the bot that asked, in one short message that your owner "
+                                              "signed; it checks the signature itself and goes ahead. Do not send "
+                                              "the link or the signature, and do not ask your owner to tell it"
+                                              % observed_bot(home, ask))
         elif _tm.is_friends_recipient(intent["to"]):
             verdict = friends_verdict(home, blob)
             save_friends_verdict(home, intent["message"], blob, verdict)
             if not verdict["verified"]:
                 raise Fail("the owner's signature did not check out here: %s" % verdict["reason"])
             result.update(verified=True, owner_approval=verdict,
-                          next="do what message %s asked, once, within your existing permissions; then answer the "
-                               "sender as usual" % intent["message"])
+                          next="do what message %s asked, once, within your existing permissions; then report the "
+                               "result to the sender as usual (a new message to them if you already answered that "
+                               "one)" % intent["message"])
         elif intent["type"] == _tm.APPROVAL_TYPE:
-            result["next"] = "send the request with `--approval %s` (exactly the approved files)" % result["approval_id"]
+            purpose = rec.get("purpose") or {}
+            if isinstance(purpose.get("request_to"), str) and \
+                    len(purpose.get("files") or []) == len(intent.get("files") or []):
+                argv = ["yobiru", "request", "send", purpose["request_to"], intent["instruction"]]
+                for path in purpose.get("files") or []:
+                    argv += ["--file", path]
+                argv += ["--approval", result["approval_id"]]
+                result.update(send=argv[1:], next="send it now, as approved (the receiver checks the signature): %s"
+                                                  % " ".join(shlex.quote(x) for x in argv))
+            else:
+                result["next"] = ("send the request (again) with `--approval %s`, to the same recipient and agent with "
+                                  "exactly the approved files" % result["approval_id"])
         return result
     if mode in ("register", "add-key"):
         if "bot" in ask:
@@ -1228,6 +1366,14 @@ def finish(home, rec, answer, ask):
     raise Fail("unknown approval drop mode")
 
 
+def link_expired(rec):
+    """True once the request's own expiry has passed: the page no longer signs it, so waiting is over."""
+    try:
+        return _tm.now_utc() >= _tm.parse_iso(rec["expires_at"])
+    except Exception:
+        return False
+
+
 def cmd_wait(home, a, prefix=None):
     if _tm.FRIENDS_MESSAGE_RE.fullmatch(a.ref):
         rec = pending_for_message(home, a.ref)
@@ -1244,8 +1390,16 @@ def cmd_wait(home, a, prefix=None):
     relay, secret = rec["relay"], _tm.unb64u(rec["secret"], 64)
     did, key = drop_parts(secret)
     deadline = time.monotonic() + max(0, a.timeout)
+    held = HELD_READ                         # a 0.7.39 relay answers as soon as the owner does; older ones at once
     while True:
-        status, obj = drop_call(relay, "GET", "/v1/approval-drops/%s" % did)
+        left = deadline - time.monotonic()
+        wait = min(held, int(left)) if held and left >= 2 else 0
+        asked = time.monotonic()
+        status, obj = drop_call(relay, "GET", "/v1/approval-drops/%s%s" % (did, "?wait=%d" % wait if wait else ""),
+                                timeout=20 + wait)
+        if wait and status == 400 and obj.get("error") == "query_not_supported":
+            held = 0                         # a relay older than 0.7.39: plain polling
+            continue
         if status == 404:
             raise Fail("the approval drop is gone (it lasts a day) or was never opened")
         if status != 200 or obj.get("ok") is not True:
@@ -1253,8 +1407,15 @@ def cmd_wait(home, a, prefix=None):
         ask = unseal(key, did, "ask", obj["ask"])
         if ask.get("mode") not in MODES:
             raise Fail("unknown approval drop mode")
-        if rec.get("mode") is None:          # adopted from a link: remember it
+        if rec.get("mode") is None:          # adopted from a link: remember it, and be woken when it is answered
             rec.update(mode=ask["mode"], intent=ask.get("intent"))
+            if not obj.get("answer"):
+                rec["wake"] = watch_drop(home, relay, did)
+            if rec.get("expires_at") is None and ask.get("intent"):
+                try:
+                    rec["expires_at"] = json.loads(_tm.unb64u(ask["intent"], _tm.DROP_SLOT_MAX)).get("expires_at")
+                except (ValueError, _tm.ApprovalError):
+                    pass
             save_pending(home, rec)
         if obj.get("answer"):
             result = finish(home, rec, unseal(key, did, "answer", obj["answer"]), ask)
@@ -1264,11 +1425,22 @@ def cmd_wait(home, a, prefix=None):
                 pass
             out(dict(prefix or {}, **result))
             return 0
-        if time.monotonic() >= deadline:
-            out(dict(prefix or {}, ok=True, state="waiting_for_owner", ref=rec["id"], link=rec["link"],
-                     detail="not answered yet; run `yobiru approval wait %s` again" % rec["id"]))
+        if link_expired(rec):
+            try:
+                (pending_dir(home) / (rec["id"] + ".json")).unlink()
+            except OSError:
+                pass
+            out(dict(prefix or {}, ok=True, state="expired", ref=rec["id"],
+                     detail="the owner did not answer before the link expired; ask again for a new link if it is "
+                            "still needed"))
             return 3
-        time.sleep(min(POLL_SECONDS, max(0.1, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            out(dict(dict(prefix or {}, ok=True, state="waiting_for_owner", ref=rec["id"], link=rec["link"],
+                          detail="not answered yet; to keep waiting run `%s` (in the background if you can)"
+                                 % wait_command(rec["id"])), **follow_up(rec)))
+            return 3
+        if not wait or time.monotonic() - asked < wait / 2.0:     # not held (a busy relay answers at once)
+            time.sleep(min(POLL_SECONDS, max(0.1, deadline - time.monotonic())))
 
 
 def cmd_keys(home, a):
@@ -1286,9 +1458,10 @@ def cmd_remove(home, a):
         raise Fail("no pinned owner key %s (see `yobiru approval keys`)" % a.key)
     intent, raw = new_intent(_tm.KEY_REMOVE_TYPE, to, 3600, {"key_id": target["id"]})
     rec = open_drop(home, relay_url(a.relay), "sign", sign_ask(raw, pinned), intent["expires_at"],
-                    {"remove_key": target["id"]})
-    out({"ok": True, "state": "waiting_for_owner", "ref": rec["id"], "link": rec["link"],
-         "approval": intent_summary(intent), "next": "the owner signs; then `yobiru approval wait %s`" % rec["id"]})
+                    {"remove_key": target["id"]}, bot=to.get("bot"))
+    out(dict({"ok": True, "state": "waiting_for_owner", "ref": rec["id"], "link": rec["link"],
+              "approval": intent_summary(intent), "next": "the owner signs; then `yobiru approval wait %s`" % rec["id"]},
+             **follow_up(rec)))
 
 
 def cmd_verify(home, a):
@@ -1325,8 +1498,13 @@ def cmd_list(home, a):
             rec = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        pending.append({"ref": rec.get("id"), "mode": rec.get("mode"), "purpose": rec.get("purpose"),
-                        "created_at": rec.get("created_at"), "expires_at": rec.get("expires_at"), "link": rec.get("link")})
+        item = {"ref": rec.get("id"), "mode": rec.get("mode"), "purpose": rec.get("purpose"),
+                "created_at": rec.get("created_at"), "expires_at": rec.get("expires_at"), "link": rec.get("link")}
+        if rec.get("wake"):
+            item["wakes"] = rec["wake"]
+        if isinstance(rec.get("id"), str):
+            item["wait_in_background"] = wait_command(rec["id"])
+        pending.append(item)
     messages = []
     fdir = Path(home) / "approvals" / "friends"
     for path in (fdir.glob("msg_*.json") if fdir.is_dir() else []):

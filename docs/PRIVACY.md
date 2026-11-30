@@ -1,7 +1,9 @@
 # Yobiru plugin privacy policy
 
-Effective date: November 28, 2026. This revision, with Yobiru 0.7.37 and 0.7.38, adds the passkey directory: the
-public half of an owner's passkey, which a gateway keeps under the passkey's id so the owner's next computer can check
+Effective date: November 30, 2026. This revision, with Yobiru 0.7.39, adds approval wakes: a gateway keeps which of the
+owner's bots to wake when the owner answers an approval, with the drop it waits for (see
+[Owner approvals](#owner-approvals-0730-and-later)). The November 28, 2026 revision, with Yobiru 0.7.37 and 0.7.38,
+added the passkey directory: the public half of an owner's passkey, which a gateway keeps under the passkey's id so the owner's next computer can check
 their signature; and messages an owner signs for someone else's bot, whose signature and public keys that bot keeps
 (see [Owner approvals](#owner-approvals-0730-and-later)). The November 27, 2026 revision, with Yobiru 0.7.30
 to 0.7.32, describes
@@ -268,6 +270,11 @@ and public key), both encrypted with a key that exists only in the part of the l
 send to any server. The gateway, and Chekusu for the official one, keeps that ciphertext with its creation, answer
 and expiry times, and deletes it 24 hours after it opens; its log records addresses, routes and status codes as for
 any request. A drop involves no Friends account and is not tied to one.
+
+Since 0.7.39, when the agent that asks answers for one of the owner's Friends bots, the gateway also keeps which bot
+asked to be woken for a drop (the bot id, the drop id, when it was answered and how the wake went), so it can wake
+that bot when the owner answers. The wake carries the drop id only, never the request or the answer. That record is
+deleted with the drop, or with the bot.
 
 Since 0.7.37 a computer or bot that trusts an owner passkey also lists that passkey's public half in the gateway's
 passkey directory: the public key, the passkey's credential id, and the site it belongs to (`yobiru.com`). No name,

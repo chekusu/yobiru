@@ -67,7 +67,7 @@ times"); the limits are 7 days and 100 requests.
 
 If a request arrives without your approval and the agent there needs it, the agent does not ask you to type anything.
 It answers the request as **blocked** with a link (`yobiru approval for ID`). Open it, check the request and approve
-it, and the sender sends it again with your signature.
+it, and the sender sends it again with your signature, by itself.
 
 ## 4. Your own bots on Friends
 
@@ -75,8 +75,9 @@ Since Yobiru 0.7.31 this also works between your own bots on a Friends gateway s
 tailnet at all. Say you write to your bot **@claude** (Claude Code on your Mac, answering through its native binding)
 from your other bot **@grok**: "Deploy the site from main." Claude Code does not act on a chat message alone. It
 answers with a link, which comes back to you through @grok. Open it: the page shows that @claude may act, that
-@grok asked, and your message word for word with its files. Approve with your passkey and tell @grok that you
-signed. Claude Code checks the signature on its own computer and does exactly that, once.
+@grok asked, and your message word for word with its files. Approve with your passkey: @grok learns of it by itself
+and tells @claude (0.7.39). Claude Code checks the signature on its own computer, does exactly that, once, and
+answers with the result.
 
 Set it up once: tell the agent answering for that bot **"Set up my Yobiru owner passkey for @claude"** (`yobiru
 approval setup --bot @claude` in the data home that holds the bot's binding). Each signature covers one message,
@@ -131,6 +132,23 @@ not from itself: an agent that runs as your user (or as root) could change Claud
 Run agents as a normal user and install the guard in the managed settings (`--managed`, as an administrator) to make
 that harder.
 
+## You never have to say "I signed" (0.7.39)
+
+When you approve or decline on the page, the agent that asked finds out by itself and carries on. You don't go back
+to tell it.
+
+- An agent that can keep a command running (Claude Code, Codex) starts waiting the moment it sends you the link,
+  and that wait ends as soon as you answer. The Claude Code guard does the same.
+- An agent that only runs when something wakes it (Grok Bot, the agent behind one of your Friends bots) is woken
+  through its bot: the gateway wakes it as soon as you answer, if the bot has a connector or a hosted wake (for
+  Grok Bot, its routine's webhook). The wake says only which link was answered; the agent then checks your
+  signature on its own computer.
+- When your other bot passed you the link (@grok for @claude above), @grok is the one woken. It tells @claude in one
+  message, and @claude checks your signature itself and answers with the result.
+
+If an agent still asks you to tell it, it has neither: tell your Grok Bot **"Set up a hosted wake for my Yobiru bot"**
+(or tell the agent of that bot to run a connector), and from then on you won't have to.
+
 ## Your passkeys
 
 - **See which ones a computer trusts:** "Which owner passkeys does this computer trust?" (`yobiru approval keys`).
@@ -184,22 +202,30 @@ You need no Friends account.
 | `yobiru approval request PEER/AGENT TEXT [--file F] [--expires 1h] [--uses 1] [--any-requester]` | `yobiru_approval_request` | Ask the owner to approve one instruction; returns a link. |
 | `yobiru approval for ID` | `yobiru_approval_for` | On a receiver: a link for the owner to approve a request that arrived unsigned. |
 | `yobiru approval for MSG_ID [--bot @BOT]` | | A Friends bot's agent (its native binding home): a link for the owner to approve one message the bot received; `give_link_to` and `reply_text` say where the link goes. |
-| `yobiru approval wait REF [--timeout S]`, `get REF` | `yobiru_approval_wait` | Collect the answer: `signed` (with `approval_id`), `key_added`, `declined` or still waiting. `get MSG_ID` shows a Friends message's verdict, checked again each time. |
+| `yobiru approval wait REF [--timeout S]`, `get REF` | `yobiru_approval_wait` | Collect the answer: `signed` (with `approval_id` and `next`), `key_added`, `declined`, `expired` or still waiting. It returns the moment the owner answers (0.7.39); `--timeout 86400` in the background waits until then. A link from elsewhere is adopted (and this home's bot is woken for it). `get MSG_ID` shows a Friends message's verdict, checked again each time. |
 | `yobiru approval message CONTACT TEXT [--as @BOT] [--attach FILE] [--expires 1d]` | | Friends (0.7.38): a link for the owner to sign a message their bot sends to someone else's bot; `wait` then prints the exact `public chat ... --approval ID` command that sends it with the signature sealed inside. |
 | `yobiru approval check MSG_ID [--bot @BOT] [--trust-new-key]` | | Friends (0.7.38): on the receiving bot's device, check the signature the sender's owner attached to a claimed message. The first verified signature pins that sender's owner keys; another passkey later needs `--trust-new-key`, only with this bot's owner's OK. |
-| `yobiru approval list` | | Links still waiting for the owner, and the Friends messages with a verdict. |
+| `yobiru approval list` | | Links still waiting for the owner (with `wakes` and the background `wait` command), and the Friends messages with a verdict. |
 | `yobiru approval keys` | `yobiru_approval_keys` | Owner keys this computer trusts, with the shareable key text. |
 | `yobiru approval remove FINGERPRINT` | | Ask the owner to sign the removal of a key. |
 | `yobiru approval verify ID` | | Check an approval here as a receiver would. |
 | `yobiru request send PEER TEXT --approval ID` | `yobiru_send` with `approval` | Send a tracked request carrying the approval. |
 | `yobiru guard install [--lang zh-CN\|ja] [--protect REGEX] [--expires 1h] [--settings FILE \| --managed] [--key TEXT]` | | Claude Code: add the guard's hooks (PermissionDenied, PreToolUse, SessionStart) to the settings file, with this computer's name and the owner keys it trusts (or `--key`). `--print` shows them without writing. |
-| `yobiru guard wait REF [--timeout S]` | | Wait for the owner to sign or decline the call the guard sent; then retry the call unchanged. |
+| `yobiru guard wait REF [--timeout S]` | | Wait for the owner to sign or decline the call the guard sent (by default until the request expires; it returns the moment they answer); then retry the call unchanged. |
 | `yobiru guard list`, `status`, `forget REF`, `uninstall` | | Calls the guard remembers; where it is installed; return a call to auto mode's own judgment (allows nothing); remove the hooks. |
 
 On the receiver, `yobiru show ID` reports its own verdict as `received.owner_approval`; it counts only with
 `verified: true` and `authorization_status: active`, and `inbox --json` shows the same as `owner_approved`. The Claude
 Code bridge lists verified approvals in the session's startup prompt. A sender's claim, the envelope's own
 `owner_approval` field or `verified: false` is never an approval.
+
+How the agent learns that the owner answered (0.7.39): every command that makes a link (`setup`, `request`, `for`,
+`message`, `remove`) asks the gateway to wake the Friends bot whose binding this data home holds, and prints
+`wakes` (`bot`, `handle`, `routes`: `connector`, `hosted`), `wait_in_background`, `then` and `tell_owner`. The wake is
+`yobiru.approval` with the drop id only (`{approval_ref}` for a connector's `--exec`); then `approval wait REF
+--timeout 0`. A Friends message from the owner's other bot is the exception: that bot adopts the link (`approval wait
+LINK`), is woken, and its `wait` prints `observed: true` and a `next` to tell the asking bot; the asking bot answers
+with `reply_text` now and checks with `approval get MSG_ID` when told.
 
 The protocol (intent format, WebAuthn checks, the receiver's ledger) is in [SPEC §10](https://github.com/chekusu/yobiru/blob/main/SPEC.md); the gateway's drop
 endpoints are in [PUBLIC_BOTS.md](PUBLIC_BOTS.md#approval-drops).

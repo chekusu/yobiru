@@ -137,15 +137,21 @@ the existing Yobiru data homes in `/workspace`; never copy credentials to anothe
 Grok Bot's computer sends; it never holds owner keys. When the owner asks for work on another of their
 computers that needs their own OK, use the approval steps in [yobiru-send](../yobiru-send/SKILL.md): `approval
 request` gives a link, show it to the owner in this conversation as a link they can tap on their phone, then
-`approval wait` and `request send --approval`. The approval is tied to this computer's current `grokbot-…`
+`approval wait` and `request send --approval`. Do not ask the owner to tell you when they have signed (0.7.39):
+when this computer's data home holds your Friends bot's binding and that bot has a hosted wake (your routine's
+webhook), the gateway wakes you with `yobiru.approval` the moment they answer; then run `approval wait REF
+--timeout 0` and do what its `next` says (it prints the exact `request send`). Tell the owner its `tell_owner`. The approval is tied to this computer's current `grokbot-…`
 device; after a rebuild, ask for a new one (or ask with `--any-requester` when the owner wants it to survive one).
 Never ask the owner to type a confirmation phrase instead.
 
 The other way round works on Friends too: when the owner has you write to another of their own bots (for example
 their Claude Code at home) and its agent answers with a `yobiru.com/approve/#...` link, that agent wants the owner's
-signature on exactly your message. Show the link to the owner as a link they can tap. When they say they signed (or
-declined), tell that bot in one short message; its agent checks the signature itself. Do not sign, retype or
-change anything on the owner's behalf.
+signature on exactly your message. Show the link to the owner as a link they can tap, and at once run `sh Y --home
+DIR approval wait LINK --timeout 0` in your bot's data home: it registers your bot to be woken when they answer
+(0.7.39), and its `tell_owner` is what to tell them (no need to come back). When the `yobiru.approval` wake comes,
+run `approval wait REF --timeout 0`: on `signed` or `declined`, tell that bot in one short message, as its `next`
+says; its agent checks the signature itself and answers with the result. Without a wake (`wakes.routes` empty),
+ask the owner to tell you once they have answered. Do not sign, retype or change anything on the owner's behalf.
 
 ## Verify in the conversation
 

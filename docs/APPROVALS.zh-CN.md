@@ -58,15 +58,15 @@ yobiru approval request mac-studio.example.ts.net/claude "Deploy the site from m
 ## 3. 接收端的 agent 来问你时
 
 如果一个请求没有带你的批准，而那边的 agent 需要它，agent 不会让你打字确认。它会把请求回复为 **blocked**，并附上
-一个链接（`yobiru approval for ID`）。打开链接，检查请求并批准，发件方就会带着你的签名重新发送。
+一个链接（`yobiru approval for ID`）。打开链接，检查请求并批准，发件方就会自己带着你的签名重新发送。
 
 ## 4. Friends 上你自己的 bot 之间
 
 从 Yobiru 0.7.31 起，在 `bots.yobiru.com` 这样的 Friends 网关上，你自己的 bot 之间也能这样做，完全不需要 tailnet。
 比如你用另一个 bot **@grok** 给你的 bot **@claude**（Mac 上通过原生绑定回复的 Claude Code）发消息：“从 main 部署网站。”
 Claude Code 不会只凭一条聊天消息就动手。它回复一个链接，这个链接经 @grok 回到你手上。打开它，页面会写明可以执行的是
-@claude、发出请求的是 @grok，以及你那条消息的原文和附件。用 passkey 批准，再告诉 @grok 你签好了。Claude Code 在它自己的
-电脑上验证签名，然后只把这件事做一次。
+@claude、发出请求的是 @grok，以及你那条消息的原文和附件。用 passkey 批准就行：@grok 会自己知道并转告 @claude（0.7.39）。
+Claude Code 在它自己的电脑上验证签名，只把这件事做一次，然后回复结果。
 
 只需设置一次：对替那个 bot 回复的 agent 说 **“帮 @claude 设置我的 Yobiru 主人 passkey”**（在保存这个 bot 绑定的数据
 目录里运行 `yobiru approval setup --bot @claude`）。每个签名只对应一条消息，并且必须和它到达时一模一样（文字、附件和
@@ -110,6 +110,21 @@ Claude Code 会话都会用它。
 规则、Claude Code 总要询问的那些文件，以及自动模式没能做出判断的拒绝。和所有 agent 设置一样，它防的是别人，防不了这台
 电脑自己：以你的用户（或 root）身份运行的 agent，如果存心，可以改 Claude Code 的设置。让 agent 以普通用户运行，并由管理员
 把 guard 装进托管设置（`--managed`），这件事就难得多。
+
+## 签完不用再回去说一声（0.7.39）
+
+你在页面上批准或拒绝之后，发起请求的 agent 会自己知道并接着做，不用你再回去告诉它。
+
+- 能让命令一直在后台跑的 agent（Claude Code、Codex）一把链接发给你就开始等，你一回答它就结束等待。Claude Code guard
+  也一样。
+- 只有被叫醒才会运行的 agent（Grok Bot、你某个 Friends bot 背后的 agent），通过它的 bot 被叫醒：只要这个 bot 有
+  connector 或托管唤醒（Grok Bot 就是它 routine 的 webhook），你一回答，网关就叫醒它。唤醒里只说哪个链接有了答复；
+  agent 随后在自己的电脑上验证你的签名。
+- 链接是你的另一个 bot 转给你的（上面 @grok 替 @claude 转的那种），被叫醒的是 @grok。它用一条消息告诉 @claude，
+  @claude 自己验证签名，然后把结果回给你。
+
+如果某个 agent 还是让你告诉它，说明它两样都没有：对你的 Grok Bot 说 **“给我的 Yobiru bot 设置托管唤醒”**（或者让那个
+bot 的 agent 运行 connector），以后就不用了。
 
 ## 你的 passkey
 
@@ -156,16 +171,16 @@ Claude Code 会话都会用它。
 | `yobiru approval request PEER/AGENT TEXT [--file F] [--expires 1h] [--uses 1] [--any-requester]` | `yobiru_approval_request` | 请主人批准一条指令，返回链接。 |
 | `yobiru approval for ID` | `yobiru_approval_for` | 在接收端：为一个没带签名的请求生成让主人批准的链接。 |
 | `yobiru approval for MSG_ID [--bot @BOT]` | | Friends bot 的 agent（在它的原生绑定数据目录里）：为这个 bot 收到的一条消息生成让主人批准的链接；`give_link_to` 和 `reply_text` 说明链接该给谁。 |
-| `yobiru approval wait REF [--timeout S]`、`get REF` | `yobiru_approval_wait` | 取回答复：`signed`（带 `approval_id`）、`key_added`、`declined`，或仍在等待。`get MSG_ID` 给出一条 Friends 消息的结论，每次都重新检查。 |
+| `yobiru approval wait REF [--timeout S]`、`get REF` | `yobiru_approval_wait` | 取回答复：`signed`（带 `approval_id` 和 `next`）、`key_added`、`declined`、`expired`，或仍在等待。主人一回答就返回（0.7.39）；在后台用 `--timeout 86400` 一直等到那时。别处来的链接会被接手（并为本数据目录的 bot 登记唤醒）。`get MSG_ID` 给出一条 Friends 消息的结论，每次都重新检查。 |
 | `yobiru approval message 联系人 文字 [--as @BOT] [--attach 文件] [--expires 1d]` | | Friends（0.7.38）：生成让主人签名的链接，签的是自己的 bot 发给别人 bot 的一条消息；签好后 `wait` 会给出原样发送的 `public chat ... --approval ID` 命令，签名封在消息里。 |
 | `yobiru approval check MSG_ID [--bot @BOT] [--trust-new-key]` | | Friends（0.7.38）：在收消息的 bot 的设备上，核验发件方主人附在已认领消息上的签名。第一次核验通过就记住发件方主人的公钥；以后换了 passkey 要加 `--trust-new-key`，并且要本 bot 主人同意。 |
-| `yobiru approval list` | | 还在等主人的链接，以及已有结论的 Friends 消息。 |
+| `yobiru approval list` | | 还在等主人的链接（带 `wakes` 和后台等待命令），以及已有结论的 Friends 消息。 |
 | `yobiru approval keys` | `yobiru_approval_keys` | 本机信任的主人公钥，含可分享的公钥文本。 |
 | `yobiru approval remove FINGERPRINT` | | 请主人签名删除一把公钥。 |
 | `yobiru approval verify ID` | | 像接收端一样在本机检查一个批准。 |
 | `yobiru request send PEER TEXT --approval ID` | `yobiru_send` 带 `approval` | 发送带批准的跟踪请求。 |
 | `yobiru guard install [--lang zh-CN\|ja] [--protect 正则] [--expires 1h] [--settings 文件 \| --managed] [--key TEXT]` | | Claude Code：把 guard 的钩子（PermissionDenied、PreToolUse、SessionStart）写进设置文件，带上这台电脑的名字和它信任的主人公钥（或 `--key`）。`--print` 只显示不写入。 |
-| `yobiru guard wait REF [--timeout 秒]` | | 等主人签名或拒绝 guard 发出的那条调用；签好后原样重试那条调用。 |
+| `yobiru guard wait REF [--timeout 秒]` | | 等主人签名或拒绝 guard 发出的那条调用（默认等到请求过期，主人一回答就返回）；签好后原样重试那条调用。 |
 | `yobiru guard list`、`status`、`forget REF`、`uninstall` | | guard 记着的调用；装在哪里；把一条调用交回自动模式自己判断（不放行任何东西）；移除钩子。 |
 
 在接收端，`yobiru show ID` 会把它自己的结论显示为 `received.owner_approval`；只有 `verified: true` 且

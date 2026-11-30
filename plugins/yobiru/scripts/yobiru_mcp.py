@@ -176,8 +176,10 @@ TOOLS = [
     {"name": "yobiru_approval_request", "title": "Ask the owner to approve",
      "description": "Ask the owner to approve one exact instruction for an agent on another of their machines. "
                     "Returns a link: give it to the owner, who reads exactly what they approve and signs it with "
-                    "their passkey (Face ID, fingerprint or PIN). Then yobiru_approval_wait, and send the tracked "
-                    "request with `approval` and exactly the same files. The receiver verifies the signature itself.",
+                    "their passkey (Face ID, fingerprint or PIN). Never ask the owner to come back and say they signed: "
+                    "yobiru_approval_wait returns the moment they answer (or start its `wait_in_background` command in "
+                    "the background if you can). Then send the tracked request with `approval` and exactly the same "
+                    "files. The receiver verifies the signature itself.",
      "inputSchema": obj({"to": ADDRESS, "instruction": {"type": "string", "minLength": 1, "maxLength": 4000,
                                                        "description": "What the agent may do, in the owner's words."},
                          "files": dict(FILES, description="Absolute paths of the files the request will carry; the "
@@ -192,9 +194,11 @@ TOOLS = [
      "inputSchema": obj({"id": MSG_ID, "expires": EXPIRES, "uses": USES}, ("id",)),
      "annotations": ann(open_world=True)},
     {"name": "yobiru_approval_wait", "title": "Wait for the owner's approval",
-     "description": "Wait up to timeout_seconds for the owner's answer to an approval link. state signed returns "
-                    "approval_id for yobiru_send; key_added means this machine now trusts the new passkey; "
-                    "declined means the owner said no; waiting_for_owner means call again later.",
+     "description": "Wait up to timeout_seconds for the owner's answer to an approval link; it returns the moment "
+                    "they answer, so the owner never has to tell you. state signed returns approval_id for "
+                    "yobiru_send (and `next` says what to do); key_added means this machine now trusts the new "
+                    "passkey; declined means the owner said no; expired means the link ran out; waiting_for_owner "
+                    "means call again (or run its command in the background).",
      "inputSchema": obj({"ref": DROP_REF, "timeout_seconds": {"type": "integer", "minimum": 0, "maximum": 150,
                                                              "description": "Default 60; 0 checks once."}},
                         ("ref",)),

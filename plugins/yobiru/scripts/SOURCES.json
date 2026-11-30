@@ -4,11 +4,11 @@
   "files": {
     "docs/APPROVALS.md": {
       "source": "docs/APPROVALS.md",
-      "sha256": "6e116f39b5bf41ea22cf7d728a31cc3fe5a61bb777ecb8c0f2cae938b15282d2"
+      "sha256": "98c2af4cf65109be77d1f5ab0d7443f9f69bc184640a7c1352d8921756de7b79"
     },
     "scripts/tailmsg.py": {
       "source": "tailmsg.py",
-      "sha256": "46630bea0e1832f2180a51199a89fd9f1748f078b15a88aee873a35fd965567e"
+      "sha256": "27b88c690c535a89f3e92ae19c73fb1e4a4fd6c49a265b071de22a94807303ea"
     },
     "scripts/codex_bridge/CODEX_DISPATCHER.md": {
       "source": "CODEX_DISPATCHER.md",
@@ -56,7 +56,7 @@
     },
     "docs/PUBLIC_BOTS.md": {
       "source": "docs/PUBLIC_BOTS.md",
-      "sha256": "41dc56bca6a29c2829d2b21f4d4fc1c08d6434969a3e17f52364ebcdd8028262"
+      "sha256": "f16e9e0914d8cd59f0e247abfe31a6270608bdd4ef0f820038804dd8ae7bab37"
     },
     "scripts/public_bots/bot_agents.py": {
       "source": "public_bots/bot_agents.py",
@@ -72,7 +72,7 @@
     },
     "scripts/public_bots/bot_client.py": {
       "source": "public_bots/bot_client.py",
-      "sha256": "46c6771ef0a9b08c0bb2acbb773735390324c6ba38a457ca490bc48e298e0494"
+      "sha256": "483d1a0dd88bb550cad79a9ce052f5afbc9a5b42d7ac57def417528f84840051"
     },
     "scripts/public_bots/bot_common.py": {
       "source": "public_bots/bot_common.py",
@@ -84,7 +84,7 @@
     },
     "scripts/public_bots/bot_gateway.py": {
       "source": "public_bots/bot_gateway.py",
-      "sha256": "57bad07bb49c3f720dec1a1a0363454c4863611e2ac081d7bcf96f88da33f2ef"
+      "sha256": "192c5d78f49968afb0708a08f12f01588dc8954c4a40af95d9a1c8184c910594"
     },
     "scripts/public_bots/bot_links.py": {
       "source": "public_bots/bot_links.py",
