@@ -157,6 +157,22 @@ class ApprovalWakeGatewayTests(unittest.TestCase):
         self.gw.ok("POST", path, {"step": "result", "wake_id": "r" * 16, "outcome": "refused", "detail": "busy"}, conn)
         self.assertNotIn("approvals", self.listing(conn), "not before the retry time")
 
+    def test_wakes_that_gave_up_never_hide_newer_answers(self):
+        """Watches whose refused wakes ran out of attempts stay until their drop expires; they must not fill the
+        oldest-first batch and keep a newer answer from the connector."""
+        bot_id, token, worker_id = self.bot()
+        conn = self.connector(bot_id, worker_id)
+        now = int(time.time())
+        for i in range(60):
+            self.gw.sql("INSERT INTO approval_watches (drop_id, bot_id, created_ts, expires_ts, answered_ts, wake_state, "
+                        "wake_id, wake_seq, wake_ts) VALUES (?, ?, ?, ?, ?, 'refused', ?, ?, ?)",
+                        ("x%031d" % i, bot_id, now - 600, now + 3600, now - 500, "g" * 16, LIMITS.get("wake_attempts", 5),
+                         now - 400))
+        did = self.drop()
+        self.watch(did, token)
+        self.answer(did)
+        self.assertEqual([{"ref": did}], self.listing(conn)["approvals"])
+
     def test_a_hosted_wake_carries_drop_ids_only_and_shares_the_ledger(self):
         bot_id, token, worker_id = self.bot()
         receiver = Receiver()

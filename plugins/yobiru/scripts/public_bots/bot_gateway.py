@@ -5868,8 +5868,9 @@ class Api(object):
         """Drops this bot's agent asked to be woken for that the owner has answered and no wake covers yet: each
         drop id once (a refused wake again after the usual backoff). -> (approvals, retry time of one not yet due)."""
         rows = db.execute("SELECT * FROM approval_watches WHERE bot_id=? AND answered_ts IS NOT NULL AND "
-                          "wake_state IN ('none', 'refused') AND expires_ts>? ORDER BY answered_ts, drop_id LIMIT 50",
-                          (bot_id, int(now))).fetchall()
+                          "(wake_state='none' OR (wake_state='refused' AND wake_seq<?)) AND expires_ts>? "
+                          "ORDER BY answered_ts, drop_id LIMIT 50",
+                          (bot_id, self.limits["wake_attempts"], int(now))).fetchall()
         found, retry = [], None
         for w in rows:
             if self.follow_wake_due(w, now):
@@ -7634,8 +7635,10 @@ def hosted_approvals(store, api, db, bot_id, now):
     """Answered drops this bot's agent asked to be woken for that are due for a hosted wake: answered at least
     `hosted_wake_settle_seconds` ago, so a connector that is online records its own wake first."""
     rows = db.execute("SELECT * FROM approval_watches WHERE bot_id=? AND answered_ts IS NOT NULL AND answered_ts<=? "
-                      "AND wake_state IN ('none', 'refused') AND expires_ts>? ORDER BY answered_ts, drop_id LIMIT 50",
-                      (bot_id, int(now - store.limits["hosted_wake_settle_seconds"]), int(now))).fetchall()
+                      "AND (wake_state='none' OR (wake_state='refused' AND wake_seq<?)) AND expires_ts>? "
+                      "ORDER BY answered_ts, drop_id LIMIT 50",
+                      (bot_id, int(now - store.limits["hosted_wake_settle_seconds"]), store.limits["wake_attempts"],
+                       int(now))).fetchall()
     return [w for w in rows if api.follow_wake_due(w, now)]
 
 
