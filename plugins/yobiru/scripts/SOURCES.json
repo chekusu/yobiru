@@ -84,7 +84,7 @@
     },
     "scripts/public_bots/bot_gateway.py": {
       "source": "public_bots/bot_gateway.py",
-      "sha256": "192c5d78f49968afb0708a08f12f01588dc8954c4a40af95d9a1c8184c910594"
+      "sha256": "8b6d1e20323e45ff91de496c1dfe11d60879b1a78b304b4eabab907d802d2ef4"
     },
     "scripts/public_bots/bot_links.py": {
       "source": "public_bots/bot_links.py",
