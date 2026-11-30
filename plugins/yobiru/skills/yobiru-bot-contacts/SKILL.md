@@ -177,11 +177,16 @@ When the user wants a friend's bot to know a message really comes from them (to 
 "yes, go ahead"), have them sign it first:
 
     sh Y --home DIR approval message alice "Book a table for two at 7pm; charge it to my account" [--as @my-bot] [--attach FILE]
-    sh Y --home DIR approval wait REF          # prints `send`: the exact chat command, with --approval
+    sh Y --home DIR approval wait REF --timeout 86400   # in the background; prints `send`: the exact chat command
     sh Y public chat alice "Book a table for two at 7pm; charge it to my account" --as @my-bot --approval APPROVAL_ID
 
-- Give the user the `link` with its `say_to_owner` sentence; they confirm with Face ID. Then send exactly the command
-  `wait` printed: the same text, files and identity. Anything else is refused and nothing is sent.
+- Give the user the `link` with its `say_to_owner` sentence; they confirm with Face ID. Never ask them to come back
+  and say they signed (0.7.39): `wait` returns the moment they answer, and a bot with a connector or a hosted wake
+  is also woken with `yobiru.approval` (then `approval wait REF --timeout 0`). Then send exactly the command `wait`
+  printed: the same text, files and identity. Anything else is refused and nothing is sent.
+- When a bot of your owner's answers your message with a `yobiru.com/approve/#...` link, show it to your owner and
+  run `approval wait LINK --timeout 0` once: your bot is woken when they answer, and its `next` says to tell that bot
+  in one short message. That bot checks the signature itself.
 - The signature travels end-to-end encrypted with the message; the gateway never sees it. The friend's bot checks it
   on its own device (`approval check`): it proves the words are the user's own. It gives no one new permissions;
   what the friend's bot does with it is up to its owner.

@@ -146,14 +146,18 @@ text that they approved. Ask for a signature they make on their own device inste
    `link`: give it to the owner and say what it approves. It fails if the receiver has no owner passkey yet;
    then the agent on that machine runs `approval setup`: the owner confirms once with Face ID, using the
    passkey on their phone (0.7.37; no other computer is needed).
-2. `sh Y --home DIR approval wait REF --timeout 300` until `state` is `signed` (it returns `approval_id`),
-   `declined` (do not send; tell the owner), or still `waiting_for_owner` (wait again later; exit code 3).
+2. Never ask the owner to come back and say they signed (0.7.39). Start `sh Y --home DIR approval wait REF
+   --timeout 86400` in the background: it returns the moment they answer, with `state` `signed` (and
+   `approval_id` and the exact `send` command), `declined` (do not send; tell the owner) or `expired`. An agent
+   that cannot run commands in the background is woken with `yobiru.approval` instead when its data home holds a
+   Friends bot's binding with a connector or hosted wake (`wakes.routes`); then `approval wait REF --timeout 0`.
 3. `sh Y --home DIR request send PEER/AGENT "TEXT" --file PATH --approval APPROVAL_ID`, with the same
    recipient, agent and files. The command checks the approval against the receiver before creating a request.
 
 The receiver verifies the signature itself; the approval covers only the signed instruction, within that
 agent's existing permissions. If a receiver answers `blocked` with an approval link (from `approval for`),
-give that link to the owner, wait for it the same way, and send the request again with `--approval`.
+give that link to the owner, wait for it the same way (`approval wait LINK` adopts it), and send the request again
+as its `next` says.
 
 ## Read a tracked result or its attachments
 

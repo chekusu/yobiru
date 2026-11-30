@@ -478,7 +478,7 @@ yobiru request maintain                                      # 单次维护和�
 
 **发件端。** `yobiru request send ... --approval ID` 在创建请求前检查：对端声明 `owner-approval-v1`，签名所用的 passkey 在对端 `/info` 的 `owner_keys` 里，意图未过期，`to`、`from` 与这次的目标、点名的 agent 和本机身份一致，附件与 `files` 完全一致；任何一项不符都不创建请求。授权字段不参与任务指纹：同一请求带或不带授权重发，仍是同一个任务。
 
-**请主人签名。** `yobiru approval request|for|setup|remove` 生成链接 `https://yobiru.com/approve/#r=<网关>&s=<32 字节密钥的 base64url>`，经网关的加密投递点（[PUBLIC_BOTS.md](docs/PUBLIC_BOTS.md#approval-drops)）把请求交给主人的页面、把签名带回来；`#` 之后的部分浏览器不会发给任何服务器，网关只保存它无法解读或篡改的密文。页面只接受 https 网关（本机回环地址除外），按上面的规则严格检查意图并逐项显示，再请设备签名；它不能替主人批准任何东西。
+**请主人签名。** `yobiru approval request|for|setup|remove` 生成链接 `https://yobiru.com/approve/#r=<网关>&s=<32 字节密钥的 base64url>`，经网关的加密投递点（[PUBLIC_BOTS.md](docs/PUBLIC_BOTS.md#approval-drops)）把请求交给主人的页面、把签名带回来；`#` 之后的部分浏览器不会发给任何服务器，网关只保存它无法解读或篡改的密文。页面只接受 https 网关（本机回环地址除外），按上面的规则严格检查意图并逐项显示，再请设备签名；它不能替主人批准任何东西。0.7.39 起，生成链接的数据目录若持有某个 Friends bot 的原生绑定，会请网关在主人答复时叫醒这个 bot（`POST /v1/approval-drops/{id}/watch`；connector 或托管唤醒发 `yobiru.approval`，只带投递点 id）；`GET /v1/approval-drops/{id}?wait=N` 等到答复写入就返回。唤醒本身不证明任何事：agent 读取投递点、自己验证签名。
 
 **Friends bot（0.7.31 起）。** 意图的 `to` 也可以是 Friends 网关上的一个 bot：`{"gateway": <网关基础 URL>, "bot": "bot_<16 位 base32>", "handle": <可选>}`。网关 URL 必须已是规范形式：https（本机回环地址可用 http），可带路径，不带用户信息、默认端口、查询、片段或末尾斜杠。这种意图必须带 `message`（被批准的那条消息，`msg_<16 位 base32>`）和 `from: {"principal": "bot_…" 或 "act_…", "handle": <仅 bot，可选>}`，`uses` 必须为 1；host 形式的意图不得带 `message`。密钥管理意图的 `to` 也可以是 bot 形式（`approval setup --bot`，设置请求里写 `bot` 而不是 `host`）。
 

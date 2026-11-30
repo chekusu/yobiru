@@ -16,6 +16,7 @@ TESTS = Path(__file__).resolve().parent.parent / "tests"
 # Modules that test only the gateway server: its storage and processes, hosted wakes, the pages it serves, its
 # migrations and the rules it enforces between bots. None of them runs client code that a user's machine runs.
 GATEWAY_ONLY = frozenset({
+    "test_approval_wakes_gateway",
     "test_deploy",
     "test_friends_chekusu",
     "test_friends_decisions",

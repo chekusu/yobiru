@@ -48,8 +48,9 @@ DENIAL_TTL = 3600                   # a call auto mode refused is remembered for
 DROP_TTL = 86400                    # the relay keeps a request for a day
 USED_TTL = 8 * 86400                # one-use markers outlive the longest approval (7 days)
 DEFAULT_EXPIRES = 3600
-WAIT_DEFAULT = 600
+WAIT_DEFAULT = 600                  # `guard wait` on a record with no expiry; otherwise it waits until the request expires
 POLL_SECONDS = 3
+HELD_READ = 25                      # seconds a 0.7.39 relay holds a read until the owner's answer arrives
 REASON_MAX = 200
 TEXT_MAX = 4000                     # the instruction's limit in characters (tailmsg.INSTRUCTION_MAX)
 TEXT_BYTES = 24000                  # and in encoded bytes, leaving the rest of the 32 KiB intent for its other fields
@@ -87,8 +88,9 @@ LANGS = tuple(TEXT)
 
 NOTE = ("Yobiru guard is on for this computer. When auto mode blocks a tool call that your owner wants, retry the "
         "identical call once: the guard then refuses it with a yobiru.com/approve link. Send your owner that link, "
-        "wait with the command the guard gives, and retry the call unchanged after they sign. They approve that one "
-        "call with a passkey; signatures are checked here, so no one else, you included, can approve it.")
+        "start the guard's wait command in the background right away, and retry the call unchanged as soon as it "
+        "reports signed: your owner does not need to come back and tell you. They approve that one call with a "
+        "passkey; signatures are checked here, so no one else, you included, can approve it.")
 
 
 class Fail(Exception):
@@ -391,12 +393,16 @@ def open_request(cfg, b, digest):
             "asked_at": iso(now()), "expires_at": intent["expires_at"]}
 
 
-def poll(home, rec):
-    """One look at the relay for the owner's answer. -> "waiting" | "gone" | "declined" | "signed" (saved)."""
+def poll(home, rec, held=0):
+    """One look at the relay for the owner's answer, held up to `held` seconds until it arrives (a 0.7.39 relay).
+    -> "waiting" | "gone" | "declined" | "signed" (saved)."""
     tm, ap = load()
     secret = tm.unb64u(rec["secret"], 64)
     did, key = ap.drop_parts(secret)
-    status, obj = ap.drop_call(rec["relay"], "GET", "/v1/approval-drops/%s" % did)
+    status, obj = ap.drop_call(rec["relay"], "GET", "/v1/approval-drops/%s%s" % (did, "?wait=%d" % held if held else ""),
+                               timeout=20 + held)
+    if held and status == 400 and obj.get("error") == "query_not_supported":
+        return poll(home, rec)          # an older relay: one plain look
     if status == 404:
         return "gone"
     if status != 200 or obj.get("ok") is not True:
@@ -503,12 +509,14 @@ def ask_message(cfg, rec, again=False):
             "have a tool for that): %s\n"
             "   The page shows them exactly this call; they approve it with Face ID, a fingerprint or their device "
             "PIN. Do not ask them to type an approval.\n"
-            "2. Wait for their answer: %s wait %s (it waits up to %d minutes: run it in the background if you can, "
-            "else give the shell that long).\n"
+            "   Tell them they do not need to come back and say they signed: you continue by yourself.\n"
+            "2. Right away, start waiting for their answer in the background: %s wait %s (it returns the moment they "
+            "sign or decline, and waits at most until the request expires). If you cannot run it in the background, "
+            "run it in the foreground with the longest timeout you can.\n"
             "3. When it reports signed, retry exactly this call, unchanged. Any change needs a new signature.\n"
             "If your owner declines, stop and do not retry this call. If your owner tells you in this conversation to "
             "go ahead without signing, run %s forget %s and retry: auto mode then judges the call as usual."
-            % (rec["link"], launcher_cmd(cfg.home), ref, WAIT_DEFAULT // 60, launcher_cmd(cfg.home), ref))
+            % (rec["link"], launcher_cmd(cfg.home), ref, launcher_cmd(cfg.home), ref))
 
 
 def on_pre_tool_use(cfg, ev):
@@ -637,14 +645,22 @@ def cmd_wait(home, a):
     rec = find_record(home, a.ref)
     if rec.get("state") not in ("waiting", "signed", "declined"):
         raise Fail("this call has not been sent to your owner yet: retry it once to get the link")
-    deadline = time.monotonic() + max(0, a.timeout)
+    timeout = a.timeout
+    if timeout is None:                 # until the request expires: the page no longer signs it after that
+        since = age(rec.get("expires_at"))
+        timeout = WAIT_DEFAULT if since == float("inf") else int(min(DROP_TTL, max(0, -since) + 30))
+    deadline = time.monotonic() + max(0, timeout)
     while rec.get("state") == "waiting":
-        state = poll(home, rec)
+        left = deadline - time.monotonic()
+        held = min(HELD_READ, int(left)) if left >= 2 else 0
+        asked = time.monotonic()
+        state = poll(home, rec, held)
         if state == "gone":
             raise Fail("the request is gone from the relay (it lasts a day): retry the call to ask again")
         if state != "waiting" or time.monotonic() >= deadline:
             break
-        time.sleep(min(POLL_SECONDS, max(0.1, deadline - time.monotonic())))
+        if not held or time.monotonic() - asked < held / 2.0:      # not held: an older or busy relay
+            time.sleep(min(POLL_SECONDS, max(0.1, deadline - time.monotonic())))
     if rec["state"] == "signed":
         out({"ok": True, "state": "signed", "ref": rec["call"][:16],
              "next": "retry exactly the same call now, unchanged; the guard checks the signature and lets it run once"})
@@ -653,8 +669,13 @@ def cmd_wait(home, a):
         out({"ok": True, "state": "declined", "ref": rec["call"][:16],
              "next": "your owner declined: do not retry this call"})
         return 1
+    if age(rec.get("expires_at")) > 0 and age(rec.get("expires_at")) != float("inf"):
+        out({"ok": True, "state": "expired", "ref": rec["call"][:16],
+             "next": "your owner did not sign before the request expired; retry the call to ask again if it is still "
+                     "needed"})
+        return 3
     out({"ok": True, "state": "waiting_for_owner", "ref": rec["call"][:16], "link": rec.get("link"),
-         "next": "not signed yet; run this again to keep waiting"})
+         "next": "not signed yet; run this again (in the background) to keep waiting"})
     return 3
 
 
@@ -908,8 +929,8 @@ def parser():
     p.add_argument("ref")
     p = sp.add_parser("wait", help="wait for the owner to sign (or decline) a call")
     p.add_argument("ref", help="the reference the guard gave with the link")
-    p.add_argument("--timeout", type=int, default=WAIT_DEFAULT, help="seconds (default %d; 0 checks once)"
-                   % WAIT_DEFAULT)
+    p.add_argument("--timeout", type=int, default=None,
+                   help="seconds (default: until the request expires; 0 checks once)")
     return ap
 
 
