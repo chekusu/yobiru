@@ -4719,6 +4719,113 @@ def cmd_serve(ctx, a):
 
 
 # ---------------------------------------------------------------- client
+TAILNET_PROXY_ENV = "YOBIRU_TAILNET_PROXY_ENV"
+
+
+# Keep in sync with public_bots/bot_common.py::_https_proxy; this parser's authority regexes already reject backslashes and percent signs.
+def tailnet_proxy():
+    """Read the explicitly selected HTTP proxy without echoing configuration values."""
+    selector = os.environ.get(TAILNET_PROXY_ENV)
+    if selector is None:
+        return None
+    error = "check %s and its selected HTTP proxy URL" % TAILNET_PROXY_ENV
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", selector):
+        raise OSError(error)
+    value = os.environ.get(selector)
+    if not value or len(value) > 8192 or any(c.isspace() or unicodedata.category(c) in ("Cc", "Cs") for c in value):
+        raise OSError(error)
+    try:
+        url = urllib.parse.urlsplit(value)
+        host, port = url.hostname, url.port
+        if url.scheme != "http" or not host or url.path not in ("", "/") or "?" in value or "#" in value:
+            raise ValueError()
+        authority = url.netloc.rsplit("@", 1)[-1]
+        if port == 0 or authority.endswith(":"):
+            raise ValueError()
+        if ":" in host:
+            if not re.fullmatch(r"\[[0-9A-Fa-f:.]+\](?::[0-9]+)?", authority):
+                raise ValueError()
+            ipaddress.IPv6Address(host)
+        elif not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", authority) or len(host) > 253 or not all(
+                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                for label in (host[:-1] if host.endswith(".") else host).split(".")):
+            raise ValueError()
+        headers = {}
+        if "@" in url.netloc:
+            userinfo = url.netloc.rsplit("@", 1)[0]
+            if "@" in userinfo or ":" not in userinfo or re.search(r"%(?![0-9A-Fa-f]{2})", userinfo):
+                raise ValueError()
+            user, secret = (urllib.parse.unquote(part, encoding="utf-8", errors="strict")
+                            for part in userinfo.split(":", 1))
+            if not user or ":" in user or any(
+                    unicodedata.category(c) in ("Cc", "Cs") for c in user + secret):
+                raise ValueError()
+            auth = base64.b64encode((user + ":" + secret).encode("utf-8")).decode("ascii")
+            headers["Proxy-Authorization"] = "Basic " + auth
+        return host, port or 80, headers
+    except (ValueError, UnicodeError):
+        raise OSError(error) from None
+
+
+class _TailnetProxyConnection(http.client.HTTPConnection):
+    def _tunnel(self):
+        # A proxy that trickles a CONNECT response must not reset the socket's time limit.
+        expired = threading.Event()
+        timer = threading.Timer(self.timeout, _expire_exchange, args=(self.sock, expired))
+        timer.daemon = True
+        timer.start()
+        try:
+            super()._tunnel()
+        except (OSError, http.client.HTTPException):
+            if expired.is_set():
+                raise socket.timeout("tailnet proxy CONNECT timed out") from None
+            raise
+        finally:
+            timer.cancel()
+        if expired.is_set():
+            raise socket.timeout("tailnet proxy CONNECT timed out")
+
+    def connect(self):
+        try:
+            super().connect()
+        except socket.timeout:
+            self.close()
+            raise socket.timeout("tailnet proxy connection timed out") from None
+        except (OSError, http.client.HTTPException):
+            self.close()
+            # The proxy controls the CONNECT status text and could echo credentials.
+            raise OSError("tailnet proxy connection failed") from None
+
+
+def peer_connection(ip, port, timeout, host=None):
+    """Open an HTTP connection to a private peer, with an optional CONNECT tunnel."""
+    proxy = tailnet_proxy()
+    if proxy is None:
+        return http.client.HTTPConnection(ip, port, timeout=timeout)
+    proxy_host, proxy_port, headers = proxy
+    # Native lookups have already selected the address that was checked by whois. Only
+    # connector stand-ins are local to the connector and must be replaced with MagicDNS.
+    if is_connector_ip(ip):
+        target = (host or "").lower().rstrip(".")
+        if not MAGICDNS_RE.fullmatch(target):
+            raise OSError("tailnet proxy needs a full MagicDNS name for the connector address")
+    else:
+        try:
+            target = str(ipaddress.ip_address(ip))
+        except ValueError:
+            raise OSError("tailnet proxy needs an IP address literal for the peer") from None
+    authority = target
+    if ":" in target:
+        if not hasattr(http.client.HTTPConnection, "_wrap_ipv6"):
+            raise OSError("this Python version cannot tunnel an IPv6 tailnet destination")
+        authority = "[%s]" % target
+    headers["Host"] = "%s:%d" % (authority, port)
+    connection = _TailnetProxyConnection(proxy_host, proxy_port, timeout=timeout)
+    connection.set_debuglevel(0)
+    connection.set_tunnel(target, port, headers=headers)
+    return connection
+
+
 class TransportError(RuntimeError):
     """No complete HTTP response was received; a write may already have reached the peer."""
 
@@ -4748,7 +4855,10 @@ def http_json(ip, port, method, path, body=None, host=None, timeout=15, deadline
     With `deadline`, the connected socket is shut down that many seconds after connecting and the exchange
     fails even if a usable prefix arrived. With `limit`, a body larger than `limit` bytes, or one that does not
     match its Content-Length, fails: a truncated response is never treated as a complete reply."""
-    c = http.client.HTTPConnection(ip, port, timeout=timeout)
+    try:
+        c = peer_connection(ip, port, timeout, host=host)
+    except OSError as e:
+        raise TransportError(str(e)) from e
     hdrs = {"Host": "%s:%d" % (host or ip, port)}
     data = None
     if body is not None:
@@ -4953,8 +5063,9 @@ def upload_request_file(ctx, env, item, ip, port, peer):
     # Hashing a large snapshot takes time: check the pinned destination again right before connecting, so a
     # private input never goes to whoever holds the address now.
     verify_pull_destination(ctx, env, peer, ip, port)
-    connection = http.client.HTTPConnection(ip, port, timeout=30)
+    connection = None
     try:
+        connection = peer_connection(ip, port, 30, host=peer)
         with open(source, "rb") as stream:
             connection.request("PUT", "/requests/%s/uploads/%s" % (env["id"], item["token"]), stream,
                                headers={"Host": "%s:%d" % (peer, port), "Content-Type": "application/octet-stream",
@@ -4972,7 +5083,8 @@ def upload_request_file(ctx, env, item, ip, port, peer):
     except (OSError, http.client.HTTPException) as exc:
         raise TransportError(transport_diagnostic(peer, ip, port, "request attachment upload", exc)) from exc
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 def verify_pull_destination(ctx, env, peer, ip, port):
@@ -5361,7 +5473,7 @@ def cmd_fetch(ctx, a):
                     pinned = json.loads(original["record"] or "{}").get("peer_identity")
                     if not ident or pinned != peer_identity(ident) or not ctx.access_decision(ident)[0]:
                         raise RuntimeError("result attachment destination identity or authorization changed")
-            c = http.client.HTTPConnection(ip, u.port or 80, timeout=30)
+            c = peer_connection(ip, u.port or 80, 30, host=u.hostname)
             try:
                 try:
                     c.request("GET", u.path, headers={"Host": u.netloc})

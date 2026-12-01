@@ -2211,7 +2211,7 @@ class Deadline(object):
 def http_request(ip, port, method, path, body=None, host=None, timeout=3.0):
     """-> (status, bytes) with a bounded body, all within `timeout` seconds in total (connect, headers and
     body). Raises socket.timeout when the deadline passes, otherwise OSError / HTTPException."""
-    c = http.client.HTTPConnection(ip, int(port), timeout=timeout)
+    c = core().peer_connection(ip, int(port), timeout, host=host)
     with Deadline(c, timeout) as d:
         try:
             d.connect()
@@ -3331,7 +3331,10 @@ def post_notice(ip, port, node, env, timeout=10.0):
     authenticate this machine yet (503 identity_unavailable, sent before it reads a message), proves that the notice
     was not stored."""
     data = json.dumps(env, ensure_ascii=False).encode("utf-8")
-    c = http.client.HTTPConnection(ip, int(port), timeout=timeout)
+    try:
+        c = core().peer_connection(ip, int(port), timeout, host=node)
+    except OSError as e:
+        return "not_sent", str(e), None
     with Deadline(c, timeout) as d:
         try:
             d.connect()

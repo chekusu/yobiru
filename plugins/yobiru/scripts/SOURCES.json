@@ -8,7 +8,7 @@
     },
     "scripts/tailmsg.py": {
       "source": "tailmsg.py",
-      "sha256": "27b88c690c535a89f3e92ae19c73fb1e4a4fd6c49a265b071de22a94807303ea"
+      "sha256": "c9eaf7f2c4a0229c89b72290c2fcdfeeea488324b25a5d67e69dbe849979c3de"
     },
     "scripts/codex_bridge/CODEX_DISPATCHER.md": {
       "source": "CODEX_DISPATCHER.md",

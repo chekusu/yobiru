@@ -172,7 +172,34 @@ computer (the skills fall back to an unpacked release archive in `/workspace` if
 account's routine reaches the intended computer, and automatic recovery after a rebuild. The setup skill
 verifies official release checksums before using an archive in `/workspace`.
 
+## Private tailnet HTTP CONNECT proxy
+
+Some managed Tailscale connectors resolve peer names but only carry TCP through a runtime HTTP
+CONNECT proxy. Set Yobiru's selector to the name of the variable holding that proxy's URL:
+
+~~~sh
+export YOBIRU_TAILNET_PROXY_ENV=HTTPS_PROXY
+~~~
+
+Use the actual variable and endpoint provided by the host. The URL must use `http://` and can
+include a port and percent-encoded Basic credentials. The default proxy port is 80. When the selector
+is unset, Yobiru connects directly even if standard proxy variables are present. Invalid settings or
+a failed tunnel stop the exchange. The client does not fall back to a direct connection.
+
+This setting applies to private peer HTTP traffic, including peer probes, messages and attachment
+transfers. Native Tailscale lookups keep the resolved IP as the tunnel destination. With
+`setup --tailnet-route connector`, name the receiver by its full MagicDNS name; the client uses
+that name in CONNECT when the host's resolver gives it a connector stand-in address. The connector
+route still requires working DNS and supports tracked pull requests to receivers running 0.7.26 or
+later. IPv6 tunnel destinations require a Python version that supports bracketed CONNECT targets.
+
+Use a trusted proxy with access to the tailnet. It can read the private HTTP traffic it carries.
+The receiver still checks the connecting Tailscale identity and applies its existing access policy.
+Friends HTTPS uses its [own selector](PUBLIC_BOTS.md#explicit-http-connect-proxy).
+
 ## Meta Muse
+
+For private peer traffic in Muse accounts that require an HTTP CONNECT proxy, see [the `YOBIRU_TAILNET_PROXY_ENV` selector](#private-tailnet-http-connect-proxy).
 
 The official Tailscale connector joins Muse as its own tailnet node and supports outbound connections. Use the packaged **yobiru-muse** skill and `yobiru muse` adapter when the actual CLI/identity interface and direct route are available: send tracked pull requests and poll the same request ID. No receiver is started inside Muse. A connected connector does not necessarily expose `status --json` or the StableID required by this private adapter. Friends authenticates with gateway credentials instead; a tailnet-only self-hosted gateway may still need the connector's runtime HTTP CONNECT proxy. 0.7.16 adds that client transport as an opt-in (`YOBIRU_HTTPS_PROXY_ENV`); earlier releases lack it. See [Muse setup, field report and tested Friends command recipe](MUSE.md#friends-through-the-official-connectors-proxy).
 

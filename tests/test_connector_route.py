@@ -15,6 +15,7 @@ from pathlib import Path
 
 import test_shared_requests as shared
 from support.pkg import REPO
+from test_friends_proxy import ConnectProxy
 
 spec = importlib.util.spec_from_file_location("tailmsg_connector_under_test", str(REPO / "tailmsg.py"))
 core = importlib.util.module_from_spec(spec)
@@ -83,6 +84,22 @@ class ConnectorRouteTests(unittest.TestCase):
     def test_round_trip_through_the_connectors_stand_in_address(self):
         # Grok Bot's plugin answers MagicDNS names with 198.18.x.x and carries the connection to the node.
         self.extra = dict(self.extra, TEST_CONNECTOR_ADDRESS="198.18.128.1")
+        self.round_trip_with_files()
+
+    def test_round_trip_with_files_through_connect_proxy(self):
+        proxy = ConnectProxy(self.t.port, mode="strict_authority")
+        self.addCleanup(proxy.close)
+        # Direct traffic to the stand-in goes to a different loopback address; only the proxy reaches bravo.
+        self.extra.update(TEST_CONNECTOR_ADDRESS="198.18.128.1", TEST_MAGICDNS="127.0.0.2",
+                          YOBIRU_TAILNET_PROXY_ENV="TEST_TAILNET_PROXY", TEST_TAILNET_PROXY=proxy.url)
+        self.round_trip_with_files()
+        self.assertTrue(proxy.seen)
+        authority = "bravo.example.ts.net:%d" % self.t.port
+        for line, headers in proxy.seen:
+            self.assertEqual(["CONNECT", authority], line.decode("ascii").split()[:2])
+            self.assertEqual(authority, headers["Host"])
+
+    def round_trip_with_files(self):
         source = self.root / "input.txt"
         source.write_bytes(b"plugin route test\n")
         sent = self.alpha_json("request", "send", self.address, "Plugin route test", "--wake", "none",
