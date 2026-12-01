@@ -199,6 +199,8 @@ Friends HTTPS uses its [own selector](PUBLIC_BOTS.md#explicit-http-connect-proxy
 
 ## Meta Muse
 
+For private peer traffic in Muse accounts that require an HTTP CONNECT proxy, see [the `YOBIRU_TAILNET_PROXY_ENV` selector](#private-tailnet-http-connect-proxy).
+
 The official Tailscale connector joins Muse as its own tailnet node and supports outbound connections. Use the packaged **yobiru-muse** skill and `yobiru muse` adapter when the actual CLI/identity interface and direct route are available: send tracked pull requests and poll the same request ID. No receiver is started inside Muse. A connected connector does not necessarily expose `status --json` or the StableID required by this private adapter. Friends authenticates with gateway credentials instead; a tailnet-only self-hosted gateway may still need the connector's runtime HTTP CONNECT proxy. 0.7.16 adds that client transport as an opt-in (`YOBIRU_HTTPS_PROXY_ENV`); earlier releases lack it. See [Muse setup, field report and tested Friends command recipe](MUSE.md#friends-through-the-official-connectors-proxy).
 
 The private adapter has synthetic one-way transport tests. The Friends recipe tests current packaged CLI contracts locally; the [#59 community report](https://github.com/chekusu/yobiru/issues/59) covers a 0.7.13 self-hosted gateway with local CONNECT and native Hook code in two Muse accounts. Current-release native execution, restart recovery, region/account availability, secure credential storage, hosted-gateway compatibility and directory listing remain separate acceptance states. The gateway's existing remote MCP uses static bearer credentials, not an OAuth integration. Meta's custom connector and directory submission flows must not be conflated.

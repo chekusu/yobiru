@@ -4722,6 +4722,7 @@ def cmd_serve(ctx, a):
 TAILNET_PROXY_ENV = "YOBIRU_TAILNET_PROXY_ENV"
 
 
+# Keep in sync with public_bots/bot_common.py::_https_proxy; this parser's authority regexes already reject backslashes and percent signs.
 def tailnet_proxy():
     """Read the explicitly selected HTTP proxy without echoing configuration values."""
     selector = os.environ.get(TAILNET_PROXY_ENV)
@@ -4809,7 +4810,10 @@ def peer_connection(ip, port, timeout, host=None):
         if not MAGICDNS_RE.fullmatch(target):
             raise OSError("tailnet proxy needs a full MagicDNS name for the connector address")
     else:
-        target = str(ipaddress.ip_address(ip))
+        try:
+            target = str(ipaddress.ip_address(ip))
+        except ValueError:
+            raise OSError("tailnet proxy needs an IP address literal for the peer") from None
     authority = target
     if ":" in target:
         if not hasattr(http.client.HTTPConnection, "_wrap_ipv6"):
@@ -5059,8 +5063,9 @@ def upload_request_file(ctx, env, item, ip, port, peer):
     # Hashing a large snapshot takes time: check the pinned destination again right before connecting, so a
     # private input never goes to whoever holds the address now.
     verify_pull_destination(ctx, env, peer, ip, port)
-    connection = peer_connection(ip, port, 30, host=peer)
+    connection = None
     try:
+        connection = peer_connection(ip, port, 30, host=peer)
         with open(source, "rb") as stream:
             connection.request("PUT", "/requests/%s/uploads/%s" % (env["id"], item["token"]), stream,
                                headers={"Host": "%s:%d" % (peer, port), "Content-Type": "application/octet-stream",
@@ -5078,7 +5083,8 @@ def upload_request_file(ctx, env, item, ip, port, peer):
     except (OSError, http.client.HTTPException) as exc:
         raise TransportError(transport_diagnostic(peer, ip, port, "request attachment upload", exc)) from exc
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 def verify_pull_destination(ctx, env, peer, ip, port):

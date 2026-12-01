@@ -3,11 +3,14 @@ import base64
 import http.client
 import io
 import os
+import tempfile
 import threading
 import traceback
 import unittest
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from support.numeric_http import ThreadingHTTPServer
@@ -134,6 +137,26 @@ class TailnetProxyTests(unittest.TestCase):
         os.environ.update({SELECTOR: PROXY_ENV, PROXY_ENV: "http://proxy.example"})
         with self.assertRaisesRegex(OSError, "full MagicDNS name"):
             core.peer_connection("198.18.128.1", 7766, timeout=1, host="bravo")
+
+    def test_proxy_requires_an_ip_literal(self):
+        os.environ.update({SELECTOR: PROXY_ENV, PROXY_ENV: "http://127.0.0.1"})
+        with self.assertRaisesRegex(OSError, "IP address literal"):
+            core.peer_connection(NODE, 7766, timeout=1)
+        with self.assertRaisesRegex(core.TransportError, "IP address literal"):
+            core.http_json(NODE, 7766, "GET", "/info")
+
+    def test_upload_reports_invalid_proxy_as_a_transport_diagnostic(self):
+        os.environ[SELECTOR] = PROXY_ENV
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "verify_pull_destination"):
+            ctx = SimpleNamespace(home=Path(tmp))
+            env = {"id": "request123"}
+            source = ctx.home / "requests" / "sending" / env["id"] / "file123"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"attachment")
+            item = {"token": source.name, "size": source.stat().st_size, "sha256": core.sha256_file(source)}
+            with self.assertRaisesRegex(core.TransportError, "request attachment upload to " + NODE) as raised:
+                core.upload_request_file(ctx, env, item, "127.0.0.1", 7766, NODE)
+            self.assertIn(SELECTOR, str(raised.exception))
 
     @unittest.skipUnless(hasattr(http.client.HTTPConnection, "_wrap_ipv6"), "stdlib lacks bracketed CONNECT")
     def test_ipv6_connect_authority_is_bracketed(self):
