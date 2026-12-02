@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.40 (2026-12-02)
+
+Private tailnet traffic through an HTTP CONNECT proxy, for hosts whose managed Tailscale connector carries TCP only
+through such a proxy. Clients only; the gateway is unchanged. Contributed by baigao417 (#120).
+
+- **Opt-in proxy for private peer HTTP.** When `YOBIRU_TAILNET_PROXY_ENV` names the variable that holds an `http://`
+  proxy URL (optional port, default 80, and percent-encoded Basic credentials), peer probes, messages, notices and
+  file transfers open a CONNECT tunnel to the peer instead of connecting directly. Unset, nothing changes, even with
+  `HTTPS_PROXY` or `HTTP_PROXY` set. A native Tailscale lookup keeps the resolved IP as the tunnel target; behind a
+  connector stand-in address, the receiver must be named by its full MagicDNS name, which then goes in CONNECT.
+- **Fails closed, says nothing secret.** An invalid setting, a refused tunnel or a CONNECT that does not answer in
+  time stops the exchange with an error that never shows the proxy URL, credentials or the proxy's status text, and
+  never falls back to a direct connection. See
+  [Private tailnet HTTP CONNECT proxy](docs/PLATFORMS.md#private-tailnet-http-connect-proxy).
+- A root test (`test_codex_bridge`) no longer fails when a timestamp happens to contain "429" (#119).
+
 ## 0.7.39 (2026-11-30)
 
 Owner approvals: the agent that asked learns by itself that the owner signed, so the owner never goes back to say
