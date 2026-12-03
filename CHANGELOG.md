@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.41 (2026-12-03)
+
+A fix for tasks the owner closes by hand. Clients only; the gateway is unchanged.
+
+- **A resolved task stays resolved.** `request resolve` on a task whose outgoing request had timed out held only
+  until the next maintenance cycle: the overdue request was checked again, its timeout was applied to the task once
+  more, and the task went back to open with `needs_attention`, without `resolved_by` or its note, so `doctor` kept
+  warning. The same outcome repeated now changes nothing; a different, real outcome that arrives later (a late result
+  or failure) still updates the task. An unresolved timed-out task also keeps its time, so the oldest attention time
+  stays true. Reported by chipchipss (#122, fixed in #123); present since 0.7.27.
+
 ## 0.7.40 (2026-12-02)
 
 Private tailnet traffic through an HTTP CONNECT proxy, for hosts whose managed Tailscale connector carries TCP only
