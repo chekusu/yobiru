@@ -180,7 +180,7 @@ Kurulu bir eklenti için `Y` yerine mutlak `scripts/yobiru` yolunu yazın. Eklen
 
 ### Yükseltme
 
-Mevcut kararlı sürüm 0.7.40'tır. Sürüm arşivleri etiketlerine sabitlenmiştir; depo kurulumu yayımlanmamış düzeltmeleri de içerebilen `main` dalını izler. [Yükseltme kılavuzu](docs/UPGRADING-0.7.md) `SHA256SUMS` ile doğrulanan sürüm arşivini, Cursor ve Grok Bot'u, kalıcı alıcıyı, mevcut bir ağ geçidini taşımayı, geri alma sınırlarını ve kabul kontrol listesini kapsar. Geliştirme derlemesi çalıştıran bir makinede çalışma zamanını ve köprüyü olduğu gibi bırakın; kılavuz bunların yanında bir sürümün nasıl deneneceğini açıklar.
+Mevcut kararlı sürüm 0.7.41'dir. Sürüm arşivleri etiketlerine sabitlenmiştir; depo kurulumu yayımlanmamış düzeltmeleri de içerebilen `main` dalını izler. [Yükseltme kılavuzu](docs/UPGRADING-0.7.md) `SHA256SUMS` ile doğrulanan sürüm arşivini, Cursor ve Grok Bot'u, kalıcı alıcıyı, mevcut bir ağ geçidini taşımayı, geri alma sınırlarını ve kabul kontrol listesini kapsar. Geliştirme derlemesi çalıştıran bir makinede çalışma zamanını ve köprüyü olduğu gibi bırakın; kılavuz bunların yanında bir sürümün nasıl deneneceğini açıklar.
 
 ## İlk kez kurulum (Tailscale olmadan bile)
 
