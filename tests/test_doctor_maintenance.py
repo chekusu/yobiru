@@ -188,6 +188,33 @@ class BacklogCheckTests(unittest.TestCase):
             self.assertEqual(("timed_out",), db.execute("SELECT state FROM requests WHERE direction='outgoing' "
                                                        "AND id=?", (env["id"],)).fetchone())
 
+    def test_maintenance_never_reopens_a_timed_out_task_the_owner_resolved(self):
+        # Issue #122: the overdue outgoing row stays immutable, so every maintenance cycle selects it again.
+        env = {"v": 1, "id": "9999aaaabbbbcccc", "from": A, "to": B,
+               "ts": core.iso(core.now_utc() - dt.timedelta(hours=2)), "kind": "request", "text": "x",
+               "request": {"timeout_seconds": 900, "reply_port": 7766}}
+        core.save_outgoing_request(self.ctx, env, B, 7766)
+        core.expire_requests(self.ctx)
+        task = core.task_snapshots(self.home)[0]
+        self.assertEqual(("open", "needs_attention"), (task["resolution"], task["attention"]))
+        self.assertIn("1 unresolved item(s) need attention", self.found()["detail"])
+        core.resolve_task(self.ctx, task["task_id"], by="owner", note="peer retired")
+        resolved = core.task_snapshots(self.home)[0]
+        core.expire_requests(self.ctx)
+        core.expire_requests(self.ctx)
+        task = core.task_snapshots(self.home)[0]
+        self.assertEqual(("resolved", "none", "owner", "peer retired", resolved["updated_at"]),
+                         (task["resolution"], task["attention"], task["resolved_by"], task["resolution_note"],
+                          task["updated_at"]))
+        self.assertEqual([], core.task_snapshots(self.home, open_only=True))
+        self.assertNotIn("need attention", self.found()["detail"])
+        # A different, real outcome that arrives later is still news and reopens the task.
+        with core.request_db(self.ctx) as db:
+            db.execute("BEGIN IMMEDIATE")
+            core.task_sync(db, "outgoing", env["id"], "failed")
+        task = core.task_snapshots(self.home)[0]
+        self.assertEqual(("open", "needs_attention", None), (task["resolution"], task["attention"], task["resolved_by"]))
+
     def test_an_unreadable_ledger_is_unknown_not_empty(self):
         (self.home / "requests").mkdir()
         (self.home / "requests" / "ledger.sqlite3").write_bytes(b"not a database" * 50)
