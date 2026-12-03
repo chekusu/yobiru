@@ -1288,6 +1288,11 @@ def task_sync(db, direction, request_id, state, stamp=None):
                    "started_at=CASE WHEN ?='running' THEN COALESCE(started_at,?) ELSE started_at END, "
                    "final_at=CASE WHEN ? THEN COALESCE(final_at,?) ELSE final_at END WHERE attempt_id=?",
                    (_attempt_state(state), state, stamp, final, stamp, attempt_id))
+    elif final and attempt["state"] == state:
+        # The same outcome again tells nothing new. Maintenance re-reads an overdue outgoing request on every cycle
+        # (its row stays immutable), so this must not reopen a task the owner resolved, drop their note or refresh
+        # updated_at. A different, real outcome after a timeout still updates the task below.
+        return
     current = db.execute("SELECT current_attempt_id,generation FROM tasks WHERE task_id=?", (link["task_id"],)).fetchone()
     # A late response/expiry from an older attempt is historical only. It may update that attempt row but can
     # never overwrite the current task projection or reopen a newer generation.
