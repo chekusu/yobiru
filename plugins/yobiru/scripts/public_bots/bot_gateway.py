@@ -476,6 +476,13 @@ INBOX_TABLES = (
     # a reader asks only for the two keys a signature it holds fits, so a key someone else listed changes nothing.
     "CREATE TABLE IF NOT EXISTS owner_passkeys (credential_id TEXT NOT NULL, listing TEXT NOT NULL, "
     "key TEXT NOT NULL, created_ts INTEGER NOT NULL, PRIMARY KEY (credential_id, listing))",
+    # Security log of a bot (0.7.42): every change to its end-to-end key or to `require_e2e`, with the kind and id of
+    # the credential that made it, for the owner (GET /v1/owner/bots/{bot}/security-log). Kept until the bot is
+    # deleted, so a change made with a manager credential cannot pass unseen.
+    "CREATE TABLE IF NOT EXISTS bot_security_log (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, owner_id TEXT NOT NULL, "
+    "credential_kind TEXT NOT NULL, credential_id TEXT, action TEXT NOT NULL, detail TEXT NOT NULL, "
+    "ts INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS bot_security_log_bot ON bot_security_log(bot_id, ts)",
 )
 # note: the owner's words for their agent, sent with each wake. failures/failing_since_ts/next_ts: consecutive
 # failed calls and when the next may go. disabled_ts: turned off after failing too long (a new PUT or an accepted
@@ -1245,7 +1252,7 @@ def e2e_key_field(body):
     return key
 
 
-def sealed_field(body, key, max_bytes, must_reach):
+def sealed_field(body, key, max_bytes, must_reach, sender_key):
     env = body.get(key)
     err = E.envelope_error(env, max_bytes)
     if err is None and E.ciphertext_bytes(env) > max_bytes:
@@ -1257,13 +1264,22 @@ def sealed_field(body, key, max_bytes, must_reach):
         if E.kid(pub) not in kids:
             raise Fail(409, "sealed_recipient_missing", "%s is not sealed for the current key %s (refresh the "
                                                         "contact and retry)" % (key, E.kid(pub)))
+    # The envelope names the key that sealed it. It must be the sender's current published key: a recipient checks
+    # the sender against the key the gateway hands it, so an envelope from any other key is refused here as well.
+    if not sender_key:
+        raise Fail(409, "e2e_sender_key_missing", "%s is sealed, but the sender has no end-to-end key on this "
+                                                  "gateway: publish its key first" % key)
+    if env["from"] != E.kid(sender_key):
+        raise Fail(409, "sealed_sender_mismatch", "%s is sealed by key %s, not by the sender's current key %s "
+                                                  "(refresh and retry)" % (key, env["from"], E.kid(sender_key)))
     return env
 
 
-def sealed_parts(body, limits, must_reach, files_ok):
+def sealed_parts(body, limits, must_reach, files_ok, sender_key):
     """`sealed` (required) and optionally `sealed_files` with its declared `files` {count, bytes} -> (stored
-    content, declared attachment bytes)."""
-    out = {"sealed": sealed_field(body, "sealed", sealed_text_bytes(limits), must_reach)}
+    content, declared attachment bytes). `sender_key`: the public key of the principal that writes it (the caller
+    for a caller's message, the bot for a reply or its owner's words); each envelope must be sealed by that key."""
+    out = {"sealed": sealed_field(body, "sealed", sealed_text_bytes(limits), must_reach, sender_key)}
     if "sealed_files" not in body and "files" not in body:
         return out, 0
     if not files_ok:
@@ -1274,7 +1290,7 @@ def sealed_parts(body, limits, must_reach, files_ok):
             not C.int_in(files["bytes"], 1, limits["attachment_total_bytes"]):
         raise Fail(400, "invalid_attachments", "files is {count, bytes} within this gateway's attachment limits")
     room = 2 * files["bytes"] + files["count"] * (2 * C.ATTACHMENT_NAME_BYTES + 64)
-    out["sealed_files"] = sealed_field(body, "sealed_files", room, must_reach)
+    out["sealed_files"] = sealed_field(body, "sealed_files", room, must_reach, sender_key)
     out["files"] = {"count": files["count"], "bytes": files["bytes"]}
     return out, files["bytes"]
 
@@ -1442,6 +1458,21 @@ def record_decision(db, cfg, owner, bot, contact, action, op, now, conversation_
     db.execute("INSERT INTO decisions(%s) VALUES(%s)" % (", ".join(cols), ",".join("?" * len(cols))),
                tuple(row[c] for c in cols))
     return db.execute("SELECT * FROM decisions WHERE id=?", (row["id"],)).fetchone()
+
+
+def security_log(db, subject, bot, action, detail, now):
+    """One entry of the bot's security log, in the caller's transaction: what changed and which credential did it."""
+    manager = subject.get("scope_bot_id") is not None
+    db.execute("INSERT INTO bot_security_log(id, bot_id, owner_id, credential_kind, credential_id, action, detail, ts) "
+               "VALUES(?,?,?,?,?,?,?,?)",
+               (C.new_id("sec"), bot["id"], bot["owner_id"], "manager" if manager else "owner",
+                subject.get("credential_id") if manager else None, action, canonical(detail), int(now)))
+
+
+def security_log_view(row):
+    return {"id": row["id"], "action": row["action"], "at": ts_iso(row["ts"]),
+            "credential": {"kind": row["credential_kind"], "id": row["credential_id"]},
+            "detail": json.loads(row["detail"])}
 
 
 def decision_owner_view(row):
@@ -3746,7 +3777,8 @@ class Api(object):
                 raise Fail(400, "invalid_sealed", "a sealed message carries its text and attachments inside sealed")
             if not bot["e2e_key"]:
                 raise Fail(409, "e2e_unavailable", "this bot has no end-to-end key; send it unsealed or ask its owner")
-            content, nbytes = sealed_parts(body, L, [bot["e2e_key"]], files_ok=kind in FILE_KINDS)
+            content, nbytes = sealed_parts(body, L, [bot["e2e_key"]], files_ok=kind in FILE_KINDS,
+                                           sender_key=principal_key(db, pid))
             if kind == "slots":
                 content["query"] = slots_query(body.get("query"))
             elif "query" in body:
@@ -4043,10 +4075,21 @@ class Api(object):
         if not body:
             raise Fail(400, "missing_field", "nothing to change")
         e2e_key = e2e_key_field(body)
+        scoped = r.subject.get("scope_bot_id") is not None
+        replacing = bool(e2e_key and bot["e2e_key"] and e2e_key != bot["e2e_key"])
+        old_require = bool(policy_of(bot).get("require_e2e"))
+        if scoped and replacing:
+            # A manager credential may give its bot a first key, never swap the key callers already trust: whoever
+            # holds the new key reads everything sealed for the bot from then on.
+            raise Fail(403, "owner_required", "replacing the end-to-end key of bot %s takes the owner credential; do "
+                                              "this on a device that holds it" % bot["id"])
         if e2e_key and e2e_key != bot["e2e_key"]:
             # Set or replaced (a lost or rotated key). Callers that pinned the old key see the change and must accept
             # it; there is no way to remove a key: a bot that had one keeps end-to-end encryption.
             db.execute("UPDATE bots SET e2e_key=?, e2e_key_ts=? WHERE id=?", (e2e_key, int(now), bot["id"]))
+            security_log(db, r.subject, bot, "e2e_key_replaced" if replacing else "e2e_key_set",
+                         {"kid": E.kid(e2e_key), "previous_kid": E.kid(bot["e2e_key"]) if bot["e2e_key"] else None},
+                         now)
         if "links" in body:
             try:
                 links = P.clean_links(body["links"])
@@ -4074,10 +4117,24 @@ class Api(object):
         old_pol = pol
         if "policy" in body:
             pol = validate_policy(body["policy"], base=pol)
+        new_require = bool(pol.get("require_e2e"))
+        if new_require != old_require:
+            if scoped and not new_require:
+                # Turning end-to-end encryption off is the owner's decision, not a single bot's credential.
+                raise Fail(403, "owner_required", "turning require_e2e off for bot %s takes the owner credential; do "
+                                                  "this on a device that holds it" % bot["id"])
+            security_log(db, r.subject, bot, "require_e2e_on" if new_require else "require_e2e_off", {}, now)
         db.execute("UPDATE bots SET handle=?, display_name=?, description=?, policy=?, updated_ts=? WHERE id=?",
                    (handle, name, desc, canonical(pol), int(now), bot["id"]))
         recheck_bot(db, bot["id"], old_pol, pol, now)
         return 200, dict(owner_bot_view(self.cfg, db, self.own_bot(db, r.subject, bot["id"])), ok=True)
+
+    def bot_security_log(self, db, r):
+        """Changes to the bot's end-to-end key and `require_e2e`, newest first, with the credential that made each."""
+        bot = self.own_bot(db, r.subject, r.params["bid"])
+        rows = db.execute("SELECT * FROM bot_security_log WHERE bot_id=? ORDER BY ts DESC, rowid DESC LIMIT 200",
+                          (bot["id"],)).fetchall()
+        return 200, {"ok": True, "bot_id": bot["id"], "entries": [security_log_view(x) for x in rows]}
 
     def hosted_wake_get(self, db, r):
         bot = self.own_bot(db, r.subject, r.params["bid"])
@@ -4253,7 +4310,8 @@ class Api(object):
         db.execute("DELETE FROM checks WHERE worker_id IN (SELECT id FROM workers WHERE bot_id=?)", (bid,))
         db.execute("DELETE FROM credentials WHERE subject=? OR subject IN (SELECT id FROM workers WHERE bot_id=?) OR "
                    "subject IN (SELECT id FROM verifiers WHERE bot_id=?)", (bid, bid, bid))
-        for table in ("workers", "verifiers", "hosted_wakes", "bot_profiles", "bot_stats", "approval_watches"):
+        for table in ("workers", "verifiers", "hosted_wakes", "bot_profiles", "bot_stats", "approval_watches",
+                      "bot_security_log"):
             db.execute("DELETE FROM %s WHERE bot_id=?" % table, (bid,))
         db.execute("DELETE FROM bots WHERE id=?", (bid,))
         db.execute("DELETE FROM connector_changes WHERE bot_id=?", (bid,))
@@ -4844,7 +4902,7 @@ class Api(object):
             if not bot["e2e_key"]:
                 raise Fail(409, "e2e_unavailable", "this bot has no end-to-end key")
             reach = [k for k in (bot["e2e_key"], principal_key(db, pid)) if k]
-            return sealed_parts(body, self.limits, reach, files_ok=False)[0]
+            return sealed_parts(body, self.limits, reach, files_ok=False, sender_key=bot["e2e_key"])[0]
         text = text_field(body, "text", self.limits["max_text_chars"], multiline=True, required=required)
         if text is None:
             return {}
@@ -5556,7 +5614,8 @@ class Api(object):
                 out.pop("text", None)
             reach = [k for k in (bot["e2e_key"], principal_key(db, msg["actor_id"])) if k]
             out.update(sealed_parts(reply, self.limits, reach,
-                                    files_ok=msg["route"] == "agent" and outcome == "completed")[0])
+                                    files_ok=msg["route"] == "agent" and outcome == "completed",
+                                    sender_key=bot["e2e_key"])[0])
             return out
         if "sealed_files" in reply or "files" in reply:
             raise Fail(400, "invalid_sealed", "sealed_files and files go with a sealed reply")
@@ -6185,6 +6244,7 @@ ROUTES = [(m, re.compile(p + r"\Z"), h, k) for m, p, h, k in [
      OWNER),
     ("PATCH", r"/v1/owner/bots/(?P<bid>%s)/workers/(?P<wid>wrk_[a-z2-7]{16})" % BOT_ID, "worker_describe", OWNER),
     ("GET", r"/v1/owner/bots/(?P<bid>%s)/decisions" % BOT_ID, "owner_decisions", OWNER),
+    ("GET", r"/v1/owner/bots/(?P<bid>%s)/security-log" % BOT_ID, "bot_security_log", OWNER),
     ("POST", r"/v1/owner/bots/(?P<bid>%s)/workers/(?P<wid>wrk_[a-z2-7]{16})/connector" % BOT_ID, "connector_issue",
      OWNER),
     ("POST", r"/v1/owner/bots/(?P<bid>%s)/workers/(?P<wid>wrk_[a-z2-7]{16})/check" % BOT_ID, "binding_check",
