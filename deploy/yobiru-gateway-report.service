@@ -3,6 +3,8 @@
 # `systemctl daemon-reload && systemctl enable --now yobiru-gateway-report.timer`. It runs as the gateway's user, which
 # owns the database (read through a read-only connection) and the blob store's key (used to upload the snapshot to
 # ops/gateway-report/ in the same bucket), plus read access to the journal (systemd-journal) and the nginx logs (adm).
+# With /etc/yobiru-gateway-report/ops-store.json (root:yobiru-gw 0640, its secret file likewise) it also uploads a copy to
+# the operations bucket with that bucket's own key (docs/RELEASING.md).
 [Unit]
 Description=Operations snapshot of the yobiru gateway
 After=yobiru-gateway.service

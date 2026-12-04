@@ -164,6 +164,89 @@ class GatewayReportTests(unittest.TestCase):
         self.assertIn("deploy/yobiru-gateway-report.py /usr/local/sbin/yobiru-gateway-report",
                       (REPO / "deploy/yobiru-gateway-report.py").read_text())
 
+    def test_listing_signature_matches_the_gateway_blob_store(self):
+        sys.path.insert(0, str(REPO / "public_bots"))
+        try:
+            import bot_blobs
+        finally:
+            sys.path.pop(0)
+        store = bot_blobs.S3Store("https://acct.r2.cloudflarestorage.com", "bucket", "AKID", "secret")
+        now = datetime.datetime(2026, 12, 4, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        query = self.report.s3_query({"prefix": "litestream/gateway/0000/", "list-type": "2", "max-keys": "1000"})
+        self.assertEqual(query, "list-type=2&max-keys=1000&prefix=litestream%2Fgateway%2F0000%2F")
+        mine = self.report.sign({"endpoint": "https://acct.r2.cloudflarestorage.com", "bucket": "bucket",
+                                 "region": "auto", "key_id": "AKID", "secret": "secret"}, "GET", "/bucket", b"",
+                                now=now, query=query)
+        self.assertEqual(mine, store.sign("GET", "/bucket", b"", now=now, query=query))
+
+    def test_listing_pages_and_litestream_summary(self):
+        page = (b'<?xml version="1.0" encoding="UTF-8"?>'
+                b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>b</Name>'
+                b'<IsTruncated>true</IsTruncated><NextContinuationToken>tok/1=</NextContinuationToken>'
+                b'<Contents><Key>litestream/gateway/0009/a.ltx</Key><LastModified>2026-12-03T00:00:02.000Z'
+                b'</LastModified><Size>9000</Size></Contents>'
+                b'<Contents><Key>litestream/gateway/0009/b.ltx</Key><LastModified>2026-12-04T00:00:03.120Z'
+                b'</LastModified><Size>8000</Size></Contents></ListBucketResult>')
+        objs, token = self.report.parse_listing(page)
+        self.assertEqual(token, "tok/1=")
+        self.assertEqual([o["size"] for o in objs], [9000, 8000])
+        self.assertEqual(objs[1]["ts"], int(datetime.datetime(2026, 12, 4, 0, 0, 3,
+                                                              tzinfo=datetime.timezone.utc).timestamp()))
+        last = page.replace(b"<IsTruncated>true</IsTruncated>", b"<IsTruncated>false</IsTruncated>")
+        self.assertIsNone(self.report.parse_listing(last)[1])
+
+        listed = {"litestream/gateway/0000/": [{"key": "x", "size": 1, "ts": 100}, {"key": "y", "size": 1, "ts": 160}],
+                  "litestream/gateway/0009/": objs}
+        original = self.report.s3_list
+        self.report.s3_list = lambda store, prefix: listed[prefix]
+        try:
+            summary = self.report.litestream_summary({})
+        finally:
+            self.report.s3_list = original
+        self.assertEqual(summary, {"l0_newest_ts": 160, "snapshot_ts": objs[1]["ts"], "snapshot_bytes": 8000,
+                                   "snapshots": 2})
+
+    def test_snapshot_copy_goes_to_the_operations_bucket_with_its_own_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "ops-r2.secret").write_text("ops-secret\n")
+            (tmp / "ops-store.json").write_text(json.dumps({
+                "endpoint": "https://acct.r2.cloudflarestorage.com/", "bucket": "ops-bucket",
+                "access_key_id": "OPSKEY", "secret_access_key_file": "ops-r2.secret"}))
+            ops = self.report.ops_store(tmp / "ops-store.json")
+            self.assertEqual(ops, {"endpoint": "https://acct.r2.cloudflarestorage.com", "bucket": "ops-bucket",
+                                   "region": "auto", "key_id": "OPSKEY", "secret": "ops-secret"})
+            self.assertIsNone(self.report.ops_store(tmp / "missing.json"))
+
+            home, state = tmp / "gw", tmp / "state"
+            home.mkdir()
+            (home / "gw.secret").write_text("blob-secret\n")
+            (home / "blobs.json").write_text(json.dumps({
+                "kind": "s3", "endpoint": "https://acct.r2.cloudflarestorage.com", "bucket": "gw-bucket",
+                "access_key_id": "GWKEY", "secret_access_key_file": "gw.secret"}))
+            sent = []
+            saved = {name: getattr(self.report, name) for name in ("snapshot", "upload", "cached_litestream")}
+            self.report.snapshot = lambda a, now: {"v": 1, "ts": now, "sample": {"ts": now, "conn": 1}}
+            self.report.upload = lambda store, key, body: sent.append((store["bucket"], store["key_id"], key))
+            self.report.cached_litestream = lambda state_dir, store, now: {"snapshots": 2}
+            try:
+                rc = self.report.main(["--gateway-home", str(home), "--state-dir", str(state),
+                                       "--ops-store", str(tmp / "ops-store.json")])
+                again = self.report.main(["--gateway-home", str(home), "--state-dir", str(state),
+                                          "--ops-store", str(tmp / "ops-store.json")])
+            finally:
+                for name, fn in saved.items():
+                    setattr(self.report, name, fn)
+            self.assertEqual((rc, again), (0, 0))
+            keys = {(bucket, key_id, key.rsplit("/", 2)[-2] if "daily" in key else key) for bucket, key_id, key in sent}
+            self.assertEqual(keys, {("gw-bucket", "GWKEY", "ops/gateway-report/latest.json"),
+                                    ("gw-bucket", "GWKEY", "daily"),
+                                    ("ops-bucket", "OPSKEY", "yobiru/gateway-report/latest.json"),
+                                    ("ops-bucket", "OPSKEY", "daily")})
+            # The day's copy is sent once an hour per bucket; latest.json every run.
+            self.assertEqual(len(sent), 6)
+            self.assertEqual(json.loads((state / "latest.json").read_text())["litestream"], {"snapshots": 2})
+
 
 if __name__ == "__main__":
     unittest.main()
