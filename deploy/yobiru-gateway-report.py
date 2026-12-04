@@ -12,7 +12,15 @@ journal and nginx logs (deploy/yobiru-gateway-report.service). Each run:
   3. reads the gateway, mail relay and Litestream journal entries since the previous run, and the bots.yobiru.com
      nginx log since its last position, and keeps per-run counts (requests by status, error lines),
   4. appends that sample to <state>/samples.jsonl (8 days kept), writes <state>/latest.json and uploads it to the
-     blob store's bucket as ops/gateway-report/latest.json, plus one copy per day under ops/gateway-report/daily/.
+     blob store's bucket as ops/gateway-report/latest.json, plus one copy per day under ops/gateway-report/daily/,
+  5. when an operations bucket is configured (--ops-store, default /etc/yobiru-gateway-report/ops-store.json), uploads
+     the same two files there too (under yobiru/gateway-report/), with its own key for that bucket only. The cloud
+     renderer reads this copy: its credentials reach the operations bucket and not the gateway's bucket, which holds
+     the Litestream replica of the database.
+
+The snapshot also carries a summary of the Litestream replica in the gateway's bucket (time of the newest level-0
+object, the newest snapshot's time and size, how many snapshots), listed at most every ten minutes, so the report
+needs no access to that bucket.
 
 Nothing it writes or uploads holds an address, a token, a handle or a message: counts, sizes, timings and log lines
 with addresses and long tokens masked. `--print` prints the snapshot and changes nothing (no state, no upload).
@@ -31,6 +39,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 VERSION = 1
@@ -445,6 +454,16 @@ def windows(samples, now):
 
 # ---- upload
 
+def s3_config(cfg, base):
+    """{endpoint, bucket, region, key_id, secret} from a blobs.json-shaped config; the secret file is read now."""
+    if cfg.get("kind", "s3") != "s3":
+        return None
+    secret_path = Path(cfg["secret_access_key_file"])
+    secret_path = secret_path if secret_path.is_absolute() else base / secret_path
+    return {"endpoint": cfg["endpoint"].rstrip("/"), "bucket": cfg["bucket"], "region": cfg.get("region", "auto"),
+            "key_id": cfg["access_key_id"], "secret": secret_path.read_text().strip()}
+
+
 def blob_store(home):
     try:
         cfg = json.loads((home / "blobs.json").read_text())
@@ -452,23 +471,35 @@ def blob_store(home):
         return None
     if cfg.get("kind") != "s3":
         return None
-    secret_path = Path(cfg["secret_access_key_file"])
-    secret_path = secret_path if secret_path.is_absolute() else home / secret_path
-    return {"endpoint": cfg["endpoint"].rstrip("/"), "bucket": cfg["bucket"], "region": cfg.get("region", "auto"),
-            "key_id": cfg["access_key_id"], "secret": secret_path.read_text().strip()}
+    return s3_config(cfg, home)
 
 
-def sign_put(store, path, body, now=None):
-    """AWS Signature Version 4 headers for a PUT of `body` to `path` (path-style, as the gateway's blob store)."""
+def ops_store(path):
+    """The operations bucket: {"endpoint", "bucket", "access_key_id", "secret_access_key_file"[, "region"]}, with a
+    key that reaches that bucket only. None when the file is absent (the snapshot then goes to the blob store only)."""
+    path = Path(path)
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    try:
+        return s3_config(cfg, path.parent)
+    except (OSError, KeyError, TypeError) as e:
+        print("operations bucket config unusable: %s" % type(e).__name__, file=sys.stderr)
+        return None
+
+
+def sign(store, method, path, body, now=None, query=""):
+    """AWS Signature Version 4 headers for a request to `path` (path-style, as the gateway's blob store); `query`
+    is the canonical query string (keys sorted, values encoded)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     host = urllib.parse.urlsplit(store["endpoint"]).netloc
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     day = amz_date[:8]
     payload = hashlib.sha256(body).hexdigest()
     signed = "host;x-amz-content-sha256;x-amz-date"
-    canonical = "\n".join(["PUT", path, "", "host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n" % (host, payload,
-                                                                                                  amz_date),
-                           signed, payload])
+    canonical = "\n".join([method, path, query, "host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n"
+                           % (host, payload, amz_date), signed, payload])
     scope = "%s/%s/s3/aws4_request" % (day, store["region"])
     to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
     k = ("AWS4" + store["secret"]).encode()
@@ -478,6 +509,89 @@ def sign_put(store, path, body, now=None):
     return {"x-amz-date": amz_date, "x-amz-content-sha256": payload,
             "Authorization": "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s"
                              % (store["key_id"], scope, signed, sig)}
+
+
+def sign_put(store, path, body, now=None):
+    """AWS Signature Version 4 headers for a PUT of `body` to `path` (path-style, as the gateway's blob store)."""
+    return sign(store, "PUT", path, body, now=now)
+
+
+def s3_query(params):
+    return "&".join("%s=%s" % (urllib.parse.quote(k, safe="-_.~"), urllib.parse.quote(str(v), safe="-_.~"))
+                    for k, v in sorted(params.items()))
+
+
+def iso_epoch(text):
+    return int(datetime.datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
+               .replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
+def parse_listing(xml_bytes):
+    """(objects, next continuation token or None) from a ListObjectsV2 answer; objects are {key, size, ts}."""
+    root = ET.fromstring(xml_bytes)
+    local = lambda el: el.tag.rsplit("}", 1)[-1]
+    objs, truncated, token = [], False, None
+    for el in root:
+        name = local(el)
+        if name == "Contents":
+            f = {local(c): (c.text or "") for c in el}
+            objs.append({"key": f.get("Key", ""), "size": int(f.get("Size") or 0), "ts": iso_epoch(f["LastModified"])})
+        elif name == "IsTruncated":
+            truncated = (el.text or "").strip() == "true"
+        elif name == "NextContinuationToken":
+            token = el.text
+    return objs, (token if truncated else None)
+
+
+def s3_list(store, prefix, pages=20):
+    path = "/" + urllib.parse.quote(store["bucket"], safe="")
+    objs, token = [], None
+    for _ in range(pages):
+        params = {"list-type": "2", "prefix": prefix, "max-keys": "1000"}
+        if token:
+            params["continuation-token"] = token
+        query = s3_query(params)
+        req = urllib.request.Request(store["endpoint"] + path + "?" + query,
+                                     headers=sign(store, "GET", path, b"", query=query))
+        with urllib.request.build_opener().open(req, timeout=30) as resp:
+            page, token = parse_listing(resp.read())
+        objs += page
+        if not token:
+            break
+    return objs
+
+
+def litestream_summary(store, prefix="litestream/gateway/"):
+    """The replica's freshness: newest level-0 object (the last write Litestream shipped) and the daily snapshots."""
+    out = {}
+    try:
+        l0 = s3_list(store, prefix + "0000/")
+        if l0:
+            out["l0_newest_ts"] = max(o["ts"] for o in l0)
+        snaps = s3_list(store, prefix + "0009/")
+        if snaps:
+            newest = max(snaps, key=lambda o: o["ts"])
+            out.update(snapshot_ts=newest["ts"], snapshot_bytes=newest["size"], snapshots=len(snaps))
+    except (OSError, ValueError, KeyError, ET.ParseError) as e:
+        out["error"] = type(e).__name__
+    return out
+
+
+def cached_litestream(state_dir, store, now, every=600):
+    """litestream_summary at most every `every` seconds (listing is a billed operation); kept in <state>."""
+    path = state_dir / "litestream.json"
+    try:
+        prev = json.loads(path.read_text())
+        if now - int(prev.get("listed_ts", 0)) < every:
+            return prev
+    except (OSError, ValueError, TypeError):
+        pass
+    out = dict(litestream_summary(store), listed_ts=now)
+    try:
+        path.write_text(json.dumps(out, sort_keys=True))
+    except OSError:
+        pass
+    return out
 
 
 def upload(store, key, body):
@@ -550,6 +664,9 @@ def main(argv=None):
     ap.add_argument("--nginx-log", default="/var/log/nginx/bots.yobiru.com.access.log")
     ap.add_argument("--probe-handle", default="guoyu", help="a published bot whose public card is timed")
     ap.add_argument("--prefix", default="ops/gateway-report/", help="key prefix in the blob store's bucket")
+    ap.add_argument("--ops-store", default="/etc/yobiru-gateway-report/ops-store.json",
+                    help="operations bucket config (absent: no copy there)")
+    ap.add_argument("--ops-prefix", default="yobiru/gateway-report/", help="key prefix in the operations bucket")
     ap.add_argument("--print", dest="print_only", action="store_true", help="print the snapshot; change nothing")
     ap.add_argument("--since", default="-3min", help="journal start when no position is kept yet, e.g. -24h "
                                                      "(with --print: the span counted)")
@@ -558,9 +675,12 @@ def main(argv=None):
     now = int(time.time())
     snap = snapshot(a, now)
     state_dir = Path(a.state_dir)
+    store = blob_store(Path(a.gateway_home))
     if a.print_only:
         # Only this run: its --since span differs from the two-minute spans of the timer's samples.
         snap["windows"] = windows([snap["sample"]], now)
+        if store is not None:
+            snap["litestream"] = litestream_summary(store)
         print(json.dumps(snap, indent=1, sort_keys=True))
         return 0
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -571,26 +691,32 @@ def main(argv=None):
             f.write(json.dumps(s, separators=(",", ":"), sort_keys=True) + "\n")
     os.replace(tmp, state_dir / "samples.jsonl")
     snap["windows"] = windows(samples, now)
+    if store is not None:
+        snap["litestream"] = cached_litestream(state_dir, store, now)
     body = json.dumps(snap, separators=(",", ":"), sort_keys=True).encode()
     (state_dir / "latest.json.tmp").write_bytes(body)
     os.replace(state_dir / "latest.json.tmp", state_dir / "latest.json")
-    store = blob_store(Path(a.gateway_home))
+    targets = []
     if store is None:
         print("no s3 blob store configured; kept %s only" % (state_dir / "latest.json"), file=sys.stderr)
-        return 0
-    try:
-        upload(store, a.prefix + "latest.json", body)
-        # The day's copy is refreshed once an hour, so it ends the day close to that day's last state.
-        marker = state_dir / "daily.last"
-        hour = local_time(now).strftime("%Y-%m-%dT%H")
-        if not marker.exists() or marker.read_text().strip() != hour:
-            upload(store, a.prefix + "daily/%s.json" % day_of(now), body)
-            marker.write_text(hour + "\n")
-    except (OSError, urllib.error.URLError) as e:
-        print("upload failed: %s" % type(e).__name__, file=sys.stderr)
-        return 1
-    return 0
-
+    else:
+        targets.append(("blob store", store, a.prefix, state_dir / "daily.last"))
+    ops = ops_store(a.ops_store)
+    if ops is not None:
+        targets.append(("operations bucket", ops, a.ops_prefix, state_dir / "ops-daily.last"))
+    failed = False
+    hour = local_time(now).strftime("%Y-%m-%dT%H")
+    for label, target, prefix, marker in targets:
+        try:
+            upload(target, prefix + "latest.json", body)
+            # The day's copy is refreshed once an hour, so it ends the day close to that day's last state.
+            if not marker.exists() or marker.read_text().strip() != hour:
+                upload(target, prefix + "daily/%s.json" % day_of(now), body)
+                marker.write_text(hour + "\n")
+        except (OSError, urllib.error.URLError) as e:
+            print("upload to the %s failed: %s" % (label, type(e).__name__), file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
 
 if __name__ == "__main__":
     sys.exit(main())

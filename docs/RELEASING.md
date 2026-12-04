@@ -229,14 +229,21 @@ none is touched by a deploy.
   connectors), the gateway's memory and CPU, its units and backup timers, loopback probes of `/v1/health` and one
   public card, request and error counts from the journal since the previous run, and nginx status counts. It keeps
   8 days of samples in `/var/lib/yobiru-gateway-report` and uploads `latest.json` (plus one copy per day under
-  `daily/`) to the blob store's bucket under `ops/gateway-report/`, with the blob store's key. Only numbers, sizes,
-  timings and log lines with addresses and long tokens masked leave the server. As root:
+  `daily/`) to the blob store's bucket under `ops/gateway-report/`, with the blob store's key. It also lists the
+  Litestream replica at most every ten minutes (newest level-0 object, newest snapshot, number of snapshots) and puts
+  that summary in the snapshot. When `/etc/yobiru-gateway-report/ops-store.json` exists it uploads the same files to
+  that operations bucket under `yobiru/gateway-report/` too; the cloud renderer reads this copy, so its credentials
+  never need the gateway's bucket, which holds the database replica. The file has the shape of `blobs.json`
+  (`endpoint`, `bucket`, `access_key_id`, `secret_access_key_file` relative to `/etc/yobiru-gateway-report/`), with
+  an R2 token that can write objects in that bucket only; install the directory `root:yobiru-gw 0750` and both files
+  `root:yobiru-gw 0640`. Only numbers, sizes, timings and log lines with addresses and long tokens masked leave the
+  server. As root:
   `install -o root -g root -m 0755 deploy/yobiru-gateway-report.py /usr/local/sbin/yobiru-gateway-report`, copy
   `deploy/yobiru-gateway-report.service` and `.timer` to `/etc/systemd/system/`, then `systemctl daemon-reload &&
   systemctl enable --now yobiru-gateway-report.timer`. Check a run with `systemctl status yobiru-gateway-report` or
   print a snapshot without writing anything: `runuser -u yobiru-gw -G adm -G systemd-journal --
   /usr/local/sbin/yobiru-gateway-report --print`. To undo: `systemctl disable --now yobiru-gateway-report.timer`,
-  remove the three files and `/var/lib/yobiru-gateway-report`.
+  remove the three files, `/etc/yobiru-gateway-report` and `/var/lib/yobiru-gateway-report`.
 
 ### Prereleases
 
