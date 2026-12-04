@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.42 (2026-12-04)
+
+A security fix for manager credentials and sealed messages. Gateway only; clients are unchanged and keep working.
+Reported by an outside security review (findings F79735 and F79943).
+
+- **A manager credential can no longer weaken end-to-end encryption.** A manager credential (`ybm_...`, one bot)
+  could turn `policy.require_e2e` off and replace the bot's `e2e_key` with a key of its own through
+  `PATCH /v1/owner/bots/{bot}`, so that whoever held it read everything sealed for the bot from then on. Now both
+  answer `403 owner_required` unless the owner credential sends them. A manager credential may still give its bot a
+  first key and turn `require_e2e` on.
+- **Every key and `require_e2e` change is logged for the owner.** `GET /v1/owner/bots/{bot}/security-log` lists
+  them, newest first, with the kind and id of the credential that made each (`e2e_key_set`, `e2e_key_replaced`,
+  `require_e2e_on`, `require_e2e_off`). The log goes when the bot is deleted. New table `bot_security_log`, created
+  at start; the schema version is unchanged and no migration is needed.
+- **A sealed body must come from the sender's own key.** The gateway accepted a sealed message, reply or owner
+  message whatever key its envelope named in `from`. Now the envelope must be sealed by the sender's current
+  published key (the caller's for a caller's message, the bot's for a reply or the owner's words), or the gateway
+  answers `409 sealed_sender_mismatch`; a sealed body from a sender that published no key answers
+  `409 e2e_sender_key_missing`. The yobiru client already seals this way.
+
 ## 0.7.41 (2026-12-03)
 
 A fix for tasks the owner closes by hand. Clients only; the gateway is unchanged.

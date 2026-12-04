@@ -18,6 +18,7 @@ from pathlib import Path
 
 from support.public_harness import C, FriendsGateway, cli
 
+import bot_e2e as E  # noqa: E402
 import bot_gateway as G  # noqa: E402  (on sys.path through the harness)
 
 LIMITS = {"min_deadline_seconds": 1, "read_timeout_seconds": 5, "enroll_per_hour_per_ip": 1000,
@@ -239,6 +240,32 @@ class JoinTests(unittest.TestCase):
         # The owner's own credential still reaches both.
         self.assertEqual({first, bot}, {b["bot_id"] for b in self.gw.ok("GET", "/v1/owner/bots", None,
                                                                          owner)["bots"]})
+
+    def test_a_manager_cannot_weaken_end_to_end_encryption(self):
+        """Report #109 F79735: a manager credential turned require_e2e off and swapped the bot's key unseen."""
+        owner, _, manager, bot = self.joined(self.address())
+        path = "/v1/owner/bots/%s" % bot
+        first, second, third = (E.generate()[1] for _ in range(3))
+        self.gw.ok("PATCH", path, {"e2e_key": first}, manager)                  # a first key: the machine's own
+        self.gw.ok("PATCH", path, {"policy": {"require_e2e": True}}, manager)   # turning it on is fine
+        for body in ({"policy": {"require_e2e": False}}, {"e2e_key": second},
+                     {"display_name": "Quiet", "policy": {"require_e2e": False}}):
+            status, obj = self.gw.call("PATCH", path, body, manager)
+            self.assertEqual((403, "owner_required"), (status, obj["error"]), body)
+        mine = self.gw.ok("GET", path, None, owner)
+        self.assertEqual(E.kid(first), mine["e2e"]["kid"], "the key callers trust is unchanged")
+        self.assertEqual((True, "Muse %d" % self.n), (mine["policy"]["require_e2e"], mine["display_name"]),
+                         "a refused edit changes nothing")
+        # The owner credential still can, and every change is in the bot's security log with who made it.
+        self.gw.ok("PATCH", path, {"e2e_key": third, "policy": {"require_e2e": False}}, owner)
+        log = self.gw.ok("GET", path + "/security-log", None, owner)["entries"]
+        self.assertEqual(["require_e2e_off", "e2e_key_replaced", "require_e2e_on", "e2e_key_set"],
+                         [e["action"] for e in log])
+        self.assertEqual(["owner", "owner", "manager", "manager"], [e["credential"]["kind"] for e in log])
+        manager_id = C.token_hash(manager)[:16]
+        self.assertEqual([None, None, manager_id, manager_id], [e["credential"]["id"] for e in log])
+        self.assertEqual({"kid": E.kid(third), "previous_kid": E.kid(first)}, log[1]["detail"])
+        self.assertEqual(log, self.gw.ok("GET", path + "/security-log", None, manager)["entries"])
 
     def test_a_manager_cannot_reach_another_bots_conversations_or_messages(self):
         owner, first, manager, bot = self.joined(self.address())

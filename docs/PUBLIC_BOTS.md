@@ -170,7 +170,10 @@ owner commands keep working there, for that bot only: profile, publish, avatar, 
 reviews, conversations, owner messages, source credentials, workers, connectors, checks, verifiers, hosted wakes and
 decision receipts. `GET /v1/owner/bots` and the directory list just that bot; any other bot answers `404`, exactly as
 a bot that does not exist; creating bots and managing manager credentials answer `403 bot_scoped`. Decision receipts
-made with it name its `credential_id`. It takes only new handles: a handle the owner keeps from an earlier name (it
+made with it name its `credential_id`. It cannot weaken the bot's end-to-end encryption: turning `require_e2e` off or
+replacing a key the bot already has answers `403 owner_required` (giving the bot a first key and turning
+`require_e2e` on are fine), and every key or `require_e2e` change is in `GET /v1/owner/bots/{bot}/security-log` with
+the kind and id of the credential that made it. It takes only new handles: a handle the owner keeps from an earlier name (it
 still answers old share links) answers `409 handle_unavailable`, at join and on rename, and only the owner credential
 can give it to a bot again.
 

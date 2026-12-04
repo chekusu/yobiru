@@ -289,7 +289,18 @@ class GatewayGuardTests(E2ECase):
         ok = E.seal(b'{"text":"x"}', stranger[0], [key["key"]], "yobiru-e2e/1")
         status, obj = self.gw.call("POST", "/v1/conversations/%s/messages" % cid,
                                    {"op_key": "sealed-ok-1", "kind": "chat", "sealed": ok}, actor)
+        self.assertEqual((409, "e2e_sender_key_missing"), (status, obj["error"]),
+                         "a sealed body from a caller that published no key is refused")
+        self.gw.ok("POST", "/v1/actor/key", {"e2e_key": stranger[1]}, actor)
+        status, obj = self.gw.call("POST", "/v1/conversations/%s/messages" % cid,
+                                   {"op_key": "sealed-ok-1", "kind": "chat", "sealed": ok}, actor)
         self.assertEqual(202, status, obj)
+        forged = E.generate()
+        env = E.seal(b'{"text":"x"}', forged[0], [key["key"]], "yobiru-e2e/1")
+        status, obj = self.gw.call("POST", "/v1/conversations/%s/messages" % cid,
+                                   {"op_key": "sealed-forged-1", "kind": "chat", "sealed": env}, actor)
+        self.assertEqual((409, "sealed_sender_mismatch"), (status, obj["error"]),
+                         "an envelope whose `from` is not the caller's own key is refused")
 
     def test_a_bot_without_a_key_keeps_working_in_plain_text(self):
         legacy = self.gw.bot("e2e-legacy-%d" % self.n)
