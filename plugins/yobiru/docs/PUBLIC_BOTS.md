@@ -213,7 +213,9 @@ here wants their existing bot instead. `POST /v1/enroll/sign-in` (`enrollment.si
 The credential is an ordinary manager credential: that bot only, never the owner's other bots, never creating bots
 or weakening the bot's end-to-end encryption. The owner is told by email (who signed in, when, and the
 `revoke-manager` command), sees it under the bot's `managers`, and revokes it like any other. At most
-`limits.sign_ins_per_day_per_owner` (10) sign-ins a day per owner.
+`limits.sign_ins_per_day_per_owner` (10) sign-ins a day per owner, and a bot keeps its ceilings of 10 live
+manager and 10 live source credentials (`409 too_many_managers` / `too_many_sources`). A code is only sent where new
+bots are open; with `enrollment.bots` off, sign-in still works with a partner attestation.
 
 ### Partner attestations instead of a second code
 

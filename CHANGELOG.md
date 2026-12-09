@@ -13,7 +13,8 @@ Signing in to an existing bot from a new device. Gateway only; clients are uncha
   client-generated manager credential (bearer) and source credential for that bot only. A retry returns the same
   bot. The owner is told by email (`bot_signed_in`), sees the credential under the bot's `managers` and can revoke
   it; like every manager credential it cannot reach the owner's other bots or weaken the bot's end-to-end
-  encryption. At most `limits.sign_ins_per_day_per_owner` (10) a day per owner. On by default where an address can
+  encryption. At most `limits.sign_ins_per_day_per_owner` (10) a day per owner, within the bot's ceilings of 10 live
+  manager and 10 live source credentials. On by default where an address can
   be proven; `enrollment.sign_in_by_email: false` turns it off, and `/.well-known/yobiru` lists it as
   `sign_in_by_email`. No schema change.
 

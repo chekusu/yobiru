@@ -3517,8 +3517,9 @@ class Api(object):
 
     def sign_in_route(self):
         """The sign-in route where an address can be proven here, else None (enroll_sign_in answers 404 then)."""
+        # A code is only sent where new bots are open (enroll_email); a partner proves the address either way.
         on = self.enrollment["sign_in_by_email"] and \
-            (self.enrollment["email_verification"] or bool(self.cfg["partners"]))
+            ((self.enrollment["email_verification"] and self.enrollment["bots"]) or bool(self.cfg["partners"]))
         return "POST /v1/enroll/sign-in" if on else None
 
     def enroll_sign_in(self, db, r):
@@ -3576,6 +3577,12 @@ class Api(object):
         bot = next((b for b in bots if b["id"] == want or b["handle"] == want.lower()), None)
         if bot is None:
             raise Fail(404, "bot_not_found", "no bot of this owner has that id or handle")
+        # The same ceilings as issuing these credentials by hand (raised, so the proof stays usable).
+        for kind, error in (("manager", "too_many_managers"), ("source", "too_many_sources")):
+            if db.execute("SELECT COUNT(*) FROM credentials WHERE kind=? AND subject=? AND revoked_ts IS NULL",
+                          (kind, bot["id"])).fetchone()[0] >= 10:
+                raise Fail(409, error, "this bot has 10 %s credentials; the owner revokes an older one first "
+                                       "(owner managers BOT, owner revoke-manager BOT ID)" % kind)
         if not take(db, "sign-in:ip:%s" % r.client_ip, L["bot_enroll_per_hour_per_ip"], 3600, now) or \
                 not take(db, "sign-in:owner:%s" % owner["id"], L["sign_ins_per_day_per_owner"], 86400, now):
             raise Fail(429, "rate_limited", "too many sign-ins; retry later")

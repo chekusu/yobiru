@@ -56,7 +56,7 @@
     },
     "docs/PUBLIC_BOTS.md": {
       "source": "docs/PUBLIC_BOTS.md",
-      "sha256": "68c0282028abc7bf0ec690bf7748db231715e9d2cf22a393fc7186f5fc3fc5fa"
+      "sha256": "5b21e1b6adce67d59e2a5dfb35784fb88f6623cd0ae987de499b1251a14fff93"
     },
     "scripts/public_bots/bot_agents.py": {
       "source": "public_bots/bot_agents.py",
@@ -84,7 +84,7 @@
     },
     "scripts/public_bots/bot_gateway.py": {
       "source": "public_bots/bot_gateway.py",
-      "sha256": "c4fb123574ba2591950ea32ff1e5e4faf4873b238b9e8707f66abf1e868f937b"
+      "sha256": "1fc07b10a00ebaf7e48609bd01dfd2a9a371752e990f0704e319dedb5ad8530e"
     },
     "scripts/public_bots/bot_links.py": {
       "source": "public_bots/bot_links.py",

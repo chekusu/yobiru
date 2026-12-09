@@ -154,6 +154,27 @@ class SignInTests(unittest.TestCase):
         status, obj = self.gw.call("PATCH", "/v1/owner/bots/%s" % bot, {"policy": {"require_e2e": False}}, manager)
         self.assertEqual((403, "owner_required"), (status, obj["error"]))
 
+    def test_a_bot_keeps_its_credential_ceilings(self):
+        email = self.address()
+        owner, bots = self.owner(email)
+        bot = bots[0][0]
+        for _ in range(9):     # the first source is the enrollment's own
+            self.gw.ok("POST", "/v1/owner/bots/%s/sources" % bot,
+                       {"credential_sha256": C.token_hash(C.new_token("source"))}, owner)
+        manager, source = C.new_token("manager"), C.new_token("source")
+        status, obj = self.sign_in(manager, source, bot=bot, email_attestation=self.attestation(email, manager))
+        self.assertEqual((409, "too_many_sources"), (status, obj["error"]))
+        self.assertEqual([], self.gw.sql("SELECT * FROM credentials WHERE hash=?", (C.token_hash(manager),)))
+
+    def test_closed_enrollment_still_signs_in_with_a_partner_only(self):
+        with tempfile.TemporaryDirectory(prefix="yobiru sign-in closed ") as tmp:
+            gw = gateway(tmp, limits=LIMITS, bots=False)
+            try:
+                self.assertEqual("POST /v1/enroll/sign-in",
+                                 gw.ok("GET", "/.well-known/yobiru")["enrollment"]["sign_in_by_email"])
+            finally:
+                gw.stop()
+
     def test_every_language_renders(self):
         for lang in G.MAIL_LANGS:
             row = {"kind": "bot_signed_in", "lang": lang, "created_ts": 1767225600,
