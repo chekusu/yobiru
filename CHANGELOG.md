@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.43 (2026-12-10)
+
+Signing in to an existing bot from a new device. Gateway only; clients are unchanged and keep working.
+
+- **Sign in with the owner's address and land on your own bots.** Signing in to the Friends app with the account
+  that already owns bots on the gateway offered only a new account, and the handle the person already had was
+  "taken": proving the owner's address could only add a new bot (join). `POST /v1/enroll/sign-in` lets a new
+  device that proves the address of an existing self-enrolled owner (an email challenge, or a partner attestation
+  such as the Chekusu sign-in, as for join) choose one of that owner's bots. Without `bot` it answers
+  `409 choose_bot` with the owner's bots and spends nothing; with `bot` (bot id or @handle) it registers the
+  client-generated manager credential (bearer) and source credential for that bot only. A retry returns the same
+  bot. The owner is told by email (`bot_signed_in`), sees the credential under the bot's `managers` and can revoke
+  it; like every manager credential it cannot reach the owner's other bots or weaken the bot's end-to-end
+  encryption. At most `limits.sign_ins_per_day_per_owner` (10) a day per owner. On by default where an address can
+  be proven; `enrollment.sign_in_by_email: false` turns it off, and `/.well-known/yobiru` lists it as
+  `sign_in_by_email`. No schema change.
+
 ## 0.7.42 (2026-12-04)
 
 A security fix for manager credentials and sealed messages. Gateway only; clients are unchanged and keep working.

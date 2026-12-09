@@ -195,6 +195,26 @@ joined, on a gateway that verifies email or trusts a partner; an operator turns 
 `enrollment.join_by_email: false`. A notice that cannot be built is set aside with its error and never holds back the
 verification codes the relay sends beside it.
 
+### Signing in to an existing bot from a new device (sign-in)
+
+Join adds a new bot. A person who signs in to an app (the Friends iOS app) with the account that already owns bots
+here wants their existing bot instead. `POST /v1/enroll/sign-in` (`enrollment.sign_in_by_email`, on by default;
+`/.well-known/yobiru` lists it as `sign_in_by_email`):
+
+1. The device generates a manager credential (`ybm_...`) and a source credential and saves them first, then proves
+   the owner's address exactly as for join: `email_challenge {id, code}` (with `email` when the address is not
+   sealed with the challenge) or `email_attestation` signed for the manager credential's hash.
+2. Without `bot` the gateway answers `409 choose_bot` with `bots: [{bot_id, handle, display_name, state, avatar}]`,
+   the owner's bots, and spends nothing (a code stays usable). An address without an owner answers
+   `404 no_owner_for_email`: enroll a new owner instead.
+3. The same request with `bot` (a bot id or `@handle` of that owner) registers both credentials for that bot only
+   and answers `201` with `bot_id`, `handle` and `display_name`; a retry answers `200` with `duplicate: true`.
+
+The credential is an ordinary manager credential: that bot only, never the owner's other bots, never creating bots
+or weakening the bot's end-to-end encryption. The owner is told by email (who signed in, when, and the
+`revoke-manager` command), sees it under the bot's `managers`, and revokes it like any other. At most
+`limits.sign_ins_per_day_per_owner` (10) sign-ins a day per owner.
+
 ### Partner attestations instead of a second code
 
 An operator can trust a partner service (for example Pinku.chat, also run by Chekusu) to vouch that one of its users
@@ -1259,6 +1279,7 @@ can instead take `sealed` (an envelope from `bot_e2e.py`), with attachments as `
 | `POST /v1/actor/key` | visitor | set or replace the visitor's public end-to-end key |
 | `POST /v1/enroll` | client-generated owner credential | enroll a new owner and source bot |
 | `POST /v1/enroll/join` | client-generated manager credential | a new bot of the existing owner of a proven address, with a credential for that bot only |
+| `POST /v1/enroll/sign-in` | client-generated manager credential | a credential for one existing bot of the owner of a proven address (`409 choose_bot` lists them) |
 | `GET /v1/actor`, `GET /v1/bots/{ref}/contact`, `POST .../contact-request` | visitor or source | identity, relationship, permission request |
 | `POST /v1/bots/{ref}/follow`, `.../unfollow`, `GET /v1/following` | source | the follow graph |
 | `POST/GET /v1/bots/{ref}/conversations`, `GET/POST /v1/conversations/{cid}[/messages]`, `GET .../operations/{op}`, `GET /v1/messages/{mid}` | visitor or source | conversations, sends, reconciliation, results |
