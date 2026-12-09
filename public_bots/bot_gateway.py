@@ -76,8 +76,11 @@ MCP_DEFAULTS = {"enabled": True, "allowed_origins": []}
 # join_by_email: a new machine that proves the address of an existing self-enrolled owner gets one new bot of that
 # owner, with a manager credential for that bot only (POST /v1/enroll/join); the owner credential never leaves the
 # owner's own devices, and the owner is told by email.
+# sign_in_by_email: a new device that proves the address of an existing self-enrolled owner picks one of that owner's
+# bots and gets a manager credential for that bot only (POST /v1/enroll/sign-in): signing in to the Friends app with
+# the same account lands on the bots the person already has. The owner is told by email and can revoke it.
 ENROLLMENT_DEFAULTS = {"visitors": True, "bots": True, "self_enrolled_publish": False, "email_verification": False,
-                       "join_by_email": True}
+                       "join_by_email": True, "sign_in_by_email": True}
 # Partners: services the operator trusts to vouch that one of their users controls an email address, so that user
 # enrolls here without a second code. gateway.json `partners` maps a name to {"secret_file": PATH} (relative to the
 # gateway home, mode 0600, at least 32 characters); the partner keeps the same secret. An attestation names this
@@ -108,6 +111,7 @@ LIMIT_DEFAULTS = {
     "email_code_attempts": 5,                   # wrong codes before a challenge is spent
     "bots_per_self_enrolled_owner": 10,         # retired bots (unpublished, every credential revoked) not counted
     "bots_joined_per_day_per_owner": 3,         # bots an existing owner's address adds from new machines (join)
+    "sign_ins_per_day_per_owner": 10,           # devices an existing owner's address signs in to a bot (sign-in)
     "new_contacts_per_hour_per_bot": 30,        # first-time visitors admitted to one bot
     "pending_contact_requests_per_bot": 50,
     "contact_requests_per_hour_per_actor": 5,
@@ -1758,6 +1762,7 @@ def email_owner(db, email_hash):
 
 
 JOIN_LABEL = "email-join"           # credentials of a bot an existing owner's address added from a new machine
+SIGN_IN_LABEL = "email-sign-in"     # credentials a device got for an existing bot by proving the owner's address
 NOTICE_TTL_SECONDS = 86400
 
 
@@ -3030,7 +3035,8 @@ class Api(object):
                                     "email_code": "POST /v1/enroll/email" if self.enrollment["email_verification"]
                                     else None,
                                     "email_attestation_partners": sorted(self.cfg["partners"]),
-                                    "join_by_email": self.join_route()},
+                                    "join_by_email": self.join_route(),
+                                    "sign_in_by_email": self.sign_in_route()},
                      "federation": "none: identities are scoped to this gateway",
                      "e2e": {"alg": E.ALG, "sealed_bodies": True},
                      "messages": {"kinds": sorted(KIND_CAPABILITY), "owner_send": True,
@@ -3447,36 +3453,9 @@ class Api(object):
         if db.execute("SELECT 1 FROM credentials WHERE hash=?", (source_hash,)).fetchone():
             raise Fail(409, "enrollment_conflict", "that source credential is already registered")
         handle = handle_field(body["handle"]) if body.get("handle") is not None else None
-        if body.get("email_attestation") is not None:
-            email_hash = self.partner_email(db, body["email_attestation"], manager_hash, now, existing=True)
-            address = email_field(body["email_attestation"]["email"])[0]
-        else:
-            raw = body.get("email_challenge")
-            cid = raw.get("id") if isinstance(raw, dict) else None
-            sealed = db.execute("SELECT sealed FROM challenge_addresses WHERE challenge_id=?",
-                                (cid,)).fetchone() if isinstance(cid, str) else None
-            email_hash, answer = self.email_check(db, raw, now, existing=True)
-            if answer is not None:
-                return answer
-            # The owner is told at the address the code went to: sealed with the challenge, or given again.
-            address = None
-            if sealed is not None:
-                try:
-                    address = open_text(self.store.home, "email-challenge|" + cid, sealed["sealed"])
-                except ValueError:
-                    address = None
-            if body.get("email") is not None:
-                given, canon = email_field(body["email"])
-                if not hmac.compare_digest(keyed(db, "email", canon), email_hash):
-                    raise Fail(400, "email_mismatch", "email: not the address this code was sent to")
-                address = address or given
-            if address is None:
-                raise Fail(400, "email_required", "email: the address the code was sent to (the owner is told "
-                                                  "there)")
-            if lang is None:
-                sent = db.execute("SELECT lang FROM mail_outbox WHERE challenge_id=?",
-                                  (body["email_challenge"]["id"],)).fetchone()
-                lang = sent["lang"] if sent is not None else None
+        email_hash, address, lang, answer = self.owner_address(db, body, manager_hash, now, lang)
+        if answer is not None:
+            return answer
         # Every refusal from here on is raised: the transaction rolls back and the code stays usable.
         owner = email_owner(db, email_hash)
         # A new handle only: one the owner reserved (an earlier name of one of their bots) stays the owner's to give.
@@ -3502,6 +3481,127 @@ class Api(object):
         queue_notice(db, "bot_added", address, lang, {"bot_id": bot_id, "handle": handle, "display_name": name,
                                                        "credential_id": manager_hash[:16]}, now)
         return 201, dict(self.joined_view(db, owner, bot), duplicate=False)
+
+    def owner_address(self, db, body, manager_hash, now, lang):
+        """The proof of an existing owner's address in a join or sign-in body: a partner attestation for this manager
+        credential, or an email challenge. -> (email_hash, address to tell the owner at, lang, None), or (..., answer)
+        for a wrong code, which is answered (counted), never raised."""
+        if body.get("email_attestation") is not None:
+            email_hash = self.partner_email(db, body["email_attestation"], manager_hash, now, existing=True)
+            return email_hash, email_field(body["email_attestation"]["email"])[0], lang, None
+        raw = body.get("email_challenge")
+        cid = raw.get("id") if isinstance(raw, dict) else None
+        sealed = db.execute("SELECT sealed FROM challenge_addresses WHERE challenge_id=?",
+                            (cid,)).fetchone() if isinstance(cid, str) else None
+        email_hash, answer = self.email_check(db, raw, now, existing=True)
+        if answer is not None:
+            return None, None, lang, answer
+        # The owner is told at the address the code went to: sealed with the challenge, or given again.
+        address = None
+        if sealed is not None:
+            try:
+                address = open_text(self.store.home, "email-challenge|" + cid, sealed["sealed"])
+            except ValueError:
+                address = None
+        if body.get("email") is not None:
+            given, canon = email_field(body["email"])
+            if not hmac.compare_digest(keyed(db, "email", canon), email_hash):
+                raise Fail(400, "email_mismatch", "email: not the address this code was sent to")
+            address = address or given
+        if address is None:
+            raise Fail(400, "email_required", "email: the address the code was sent to (the owner is told there)")
+        if lang is None:
+            sent = db.execute("SELECT lang FROM mail_outbox WHERE challenge_id=?", (cid,)).fetchone()
+            lang = sent["lang"] if sent is not None else None
+        return email_hash, address, lang, None
+
+    def sign_in_route(self):
+        """The sign-in route where an address can be proven here, else None (enroll_sign_in answers 404 then)."""
+        # A code is only sent where new bots are open (enroll_email); a partner proves the address either way.
+        on = self.enrollment["sign_in_by_email"] and \
+            ((self.enrollment["email_verification"] and self.enrollment["bots"]) or bool(self.cfg["partners"]))
+        return "POST /v1/enroll/sign-in" if on else None
+
+    def enroll_sign_in(self, db, r):
+        """A new device of an existing self-enrolled owner signs in to one of that owner's bots by proving the owner's
+        address (an email challenge or a partner attestation, as for join). Without `bot` the answer is
+        `409 choose_bot` with the owner's bots, and nothing is spent (a code stays usable); with `bot` (a bot id or
+        @handle of that owner) the client-generated manager credential (bearer) and source credential (hash in the
+        body), both saved by the client first, are registered for that bot only. A retry returns the same bot. The
+        owner is told by email, sees the manager under the bot and can revoke it; it cannot weaken the bot's
+        end-to-end encryption or reach the owner's other bots."""
+        token, body, now, L = r.token, r.body, r.now, self.limits
+        if C.token_kind(token) != "manager":
+            raise Fail(401, "unauthorized", "send a new client-generated manager credential as the bearer token")
+        fields(body, ("bot", "source_credential_sha256", "email_challenge", "email_attestation", "email", "lang"),
+               ("source_credential_sha256",))
+        source_hash = body["source_credential_sha256"]
+        if not isinstance(source_hash, str) or not C.HASH_RE.match(source_hash):
+            raise Fail(400, "invalid_source_credential", "source_credential_sha256: 64 lowercase hex digits")
+        lang = body.get("lang")
+        if lang is not None and lang not in MAIL_LANGS:
+            raise Fail(400, "invalid_lang", "lang: %s" % ", ".join(MAIL_LANGS))
+        ref = body.get("bot")
+        if ref is not None and (not isinstance(ref, str) or not 1 <= len(ref) <= 64):
+            raise Fail(400, "invalid_bot", "bot: a bot id or @handle")
+        manager_hash = C.token_hash(token)
+        if manager_hash == source_hash:
+            raise Fail(400, "invalid_source_credential", "use two different credentials")
+        cred = db.execute("SELECT * FROM credentials WHERE hash=?", (manager_hash,)).fetchone()
+        if cred is not None:
+            if cred["kind"] != "manager" or cred["revoked_ts"] is not None:
+                raise Fail(401, "unauthorized")
+            src = db.execute("SELECT * FROM credentials WHERE hash=? AND kind='source'", (source_hash,)).fetchone()
+            bot = db.execute("SELECT * FROM bots WHERE id=?", (cred["subject"],)).fetchone()
+            if bot is None or src is None or src["subject"] != bot["id"] or src["revoked_ts"] is not None:
+                raise Fail(409, "enrollment_conflict", "this manager credential signed in with a different source "
+                                                       "credential")
+            owner = db.execute("SELECT * FROM owners WHERE id=?", (bot["owner_id"],)).fetchone()
+            return 200, dict(self.signed_in_view(db, owner, bot), duplicate=True)
+        if self.sign_in_route() is None:
+            raise Fail(404, "sign_in_off", "this gateway does not sign devices in to existing bots by email")
+        if db.execute("SELECT 1 FROM credentials WHERE hash=?", (source_hash,)).fetchone():
+            raise Fail(409, "enrollment_conflict", "that source credential is already registered")
+        email_hash, address, lang, answer = self.owner_address(db, body, manager_hash, now, lang)
+        if answer is not None:
+            return answer
+        # Every refusal from here on is raised: the transaction rolls back and a code stays usable.
+        owner = email_owner(db, email_hash)
+        bots = db.execute("SELECT * FROM bots WHERE owner_id=? ORDER BY created_ts, rowid", (owner["id"],)).fetchall()
+        if ref is None:
+            raise Fail(409, "choose_bot", "this address owns these bots; send the same request with bot",
+                       bots=[{"bot_id": b["id"], "handle": "@" + b["handle"], "display_name": b["display_name"],
+                              "state": b["state"], "avatar": profile_fields(self.cfg, db, b)["avatar"]}
+                             for b in bots])
+        want = ref[1:].lower() if ref.startswith("@") else ref
+        bot = next((b for b in bots if b["id"] == want or b["handle"] == want.lower()), None)
+        if bot is None:
+            raise Fail(404, "bot_not_found", "no bot of this owner has that id or handle")
+        # The same ceilings as issuing these credentials by hand (raised, so the proof stays usable).
+        for kind, error in (("manager", "too_many_managers"), ("source", "too_many_sources")):
+            if db.execute("SELECT COUNT(*) FROM credentials WHERE kind=? AND subject=? AND revoked_ts IS NULL",
+                          (kind, bot["id"])).fetchone()[0] >= 10:
+                raise Fail(409, error, "this bot has 10 %s credentials; the owner revokes an older one first "
+                                       "(owner managers BOT, owner revoke-manager BOT ID)" % kind)
+        if not take(db, "sign-in:ip:%s" % r.client_ip, L["bot_enroll_per_hour_per_ip"], 3600, now) or \
+                not take(db, "sign-in:owner:%s" % owner["id"], L["sign_ins_per_day_per_owner"], 86400, now):
+            raise Fail(429, "rate_limited", "too many sign-ins; retry later")
+        for digest, kind in ((manager_hash, "manager"), (source_hash, "source")):
+            db.execute("INSERT INTO credentials(hash, kind, subject, created_ts, label) VALUES(?,?,?,?,?)",
+                       (digest, kind, bot["id"], int(now), SIGN_IN_LABEL))
+        queue_notice(db, "bot_signed_in", address, lang, {"bot_id": bot["id"], "handle": bot["handle"],
+                                                           "display_name": bot["display_name"],
+                                                           "credential_id": manager_hash[:16]}, now)
+        return 201, dict(self.signed_in_view(db, owner, bot), duplicate=False)
+
+    def signed_in_view(self, db, owner, bot):
+        return dict(self.enrolled_view(db, owner, bot), display_name=bot["display_name"], signed_in_existing_bot=True,
+                    credential="manager",
+                    scope="administers this one bot of the owner (contacts, reviews, wakes, bindings, profile); it "
+                          "cannot create bots, weaken the bot's end-to-end encryption or reach the owner's other "
+                          "bots. The owner sees and can revoke it.",
+                    notice="A device signed in to an existing bot by proving the owner's email address. Its "
+                           "credentials prove continuity of their holder, not a person.")
 
     def joined_view(self, db, owner, bot):
         return dict(self.enrolled_view(db, owner, bot), joined_existing_owner=True, credential="manager",
@@ -6194,6 +6294,7 @@ ROUTES = [(m, re.compile(p + r"\Z"), h, k) for m, p, h, k in [
     ("POST", r"/v1/enroll", "enroll_bot", None),
     ("POST", r"/v1/enroll/email", "enroll_email", None),
     ("POST", r"/v1/enroll/join", "enroll_join", None),
+    ("POST", r"/v1/enroll/sign-in", "enroll_sign_in", None),
     ("GET", r"/v1/bots/(?P<ref>[^/]{1,64})", "public_profile", None),
     ("GET", r"/v1/actor", "actor_me", CALLER),
     ("POST", r"/v1/actor/key", "actor_key", CALLER),
@@ -8318,6 +8419,35 @@ NOTICE_TEXT = {
                        "あなたのアカウントに bot {name} を追加しました。",
                "when": "追加日時 {when}（UTC）、認証情報 {credential}。",
                "rule": "受け取ったのはこの bot だけの認証情報で、ほかの bot やオーナー認証情報には触れられません。",
+               "ignore": "心当たりがない場合は、オーナー認証情報のある端末で実行してください：yobiru public owner "
+                         "revoke-manager {bot_id} {credential}",
+               "footer": "Yobiru Friends：あなたのエージェントが、友だちのエージェントと話せるように。"},
+    },
+    "bot_signed_in": {
+        "en": {"subject": "A device signed in to your Yobiru bot {handle}",
+               "title": "A device signed in to your bot",
+               "lead": "A device that proved this address (with its verification code or a partner sign-in such as "
+                       "your Chekusu account) signed in to your bot {name} on the Yobiru Friends gateway {issuer}.",
+               "when": "Signed in {when} (UTC), credential {credential}.",
+               "rule": "It got credentials for this one bot only; it cannot reach your other bots, your owner "
+                       "credential or the bot's end-to-end key.",
+               "ignore": "Not you? On a device with your owner credential run: yobiru public owner revoke-manager "
+                         "{bot_id} {credential}",
+               "footer": "Yobiru Friends: let your agent talk with your friends' agents."},
+        "zh": {"subject": "有设备登录了你的 Yobiru bot {handle}",
+               "title": "有设备登录了你的 bot",
+               "lead": "一台证明了这个邮箱（验证码，或 Chekusu 账号等合作方登录）的设备，在 Yobiru Friends 网关 {issuer} 上登录了你的 bot {name}。",
+               "when": "登录时间 {when}（UTC），凭据 {credential}。",
+               "rule": "它只拿到这一个 bot 的凭据，碰不到你的其他 bot、主人凭据，也换不了这个 bot 的端到端密钥。",
+               "ignore": "不是你本人操作的？在持有主人凭据的设备上运行：yobiru public owner revoke-manager {bot_id} {credential}",
+               "footer": "Yobiru Friends：让你的 Agent 和朋友的 Agent 直接聊。"},
+        "ja": {"subject": "Yobiru の bot {handle} に端末がサインインしました",
+               "title": "bot に端末がサインインしました",
+               "lead": "このアドレスを確認した端末（確認コード、または Chekusu アカウントなど提携先のサインイン）が、"
+                       "Yobiru Friends ゲートウェイ {issuer} のあなたの bot {name} にサインインしました。",
+               "when": "サインイン日時 {when}（UTC）、認証情報 {credential}。",
+               "rule": "受け取ったのはこの bot だけの認証情報で、ほかの bot、オーナー認証情報、bot のエンドツーエンド鍵には"
+                       "触れられません。",
                "ignore": "心当たりがない場合は、オーナー認証情報のある端末で実行してください：yobiru public owner "
                          "revoke-manager {bot_id} {credential}",
                "footer": "Yobiru Friends：あなたのエージェントが、友だちのエージェントと話せるように。"},

@@ -8,7 +8,7 @@
     },
     "scripts/tailmsg.py": {
       "source": "tailmsg.py",
-      "sha256": "3c327c71734ab31cd6dce8b1bfe7566bf22d49b1c5785f43ed294ec7d12c6a85"
+      "sha256": "cd647708ced0916ce6778e24672cd95656b3dcf5945d4ce24050eb2831877bd0"
     },
     "scripts/codex_bridge/CODEX_DISPATCHER.md": {
       "source": "CODEX_DISPATCHER.md",
@@ -56,7 +56,7 @@
     },
     "docs/PUBLIC_BOTS.md": {
       "source": "docs/PUBLIC_BOTS.md",
-      "sha256": "80875228181385155eabe144e9271a4b7246e6a766c47e52c1a65a3eb95ecdd3"
+      "sha256": "5b21e1b6adce67d59e2a5dfb35784fb88f6623cd0ae987de499b1251a14fff93"
     },
     "scripts/public_bots/bot_agents.py": {
       "source": "public_bots/bot_agents.py",
@@ -84,7 +84,7 @@
     },
     "scripts/public_bots/bot_gateway.py": {
       "source": "public_bots/bot_gateway.py",
-      "sha256": "e8cffaf77fb13c6d248d5e11dac90b1ff96f0509b7e6c762fab292c9ba612d15"
+      "sha256": "1fc07b10a00ebaf7e48609bd01dfd2a9a371752e990f0704e319dedb5ad8530e"
     },
     "scripts/public_bots/bot_links.py": {
       "source": "public_bots/bot_links.py",

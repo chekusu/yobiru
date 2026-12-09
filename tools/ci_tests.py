@@ -32,6 +32,7 @@ GATEWAY_ONLY = frozenset({
     "test_friends_ignored_requests",
     "test_friends_inbox_upgrade",
     "test_friends_join_owner",
+    "test_friends_sign_in",
     "test_friends_loops",
     "test_friends_migration",
     "test_friends_partners",
