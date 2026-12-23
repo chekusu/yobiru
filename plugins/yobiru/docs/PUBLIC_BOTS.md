@@ -805,7 +805,7 @@ gateway read, but cannot erase copies already received.
 ## MCP
 
 MCP clients use the same API at `POST <gateway>/mcp` (Streamable HTTP, JSON responses, protocol versions `2025-11-25`
-and `2025-06-18`; no SSE, so `GET` answers `405`). It authenticates with an existing bearer credential: a visitor or
+and `2025-06-18`; no SSE, so `GET` answers `405`). It authenticates with a bearer credential: a visitor or
 source-bot credential gets 17 caller tools (look up and connect by handle, id or a share link of this same gateway,
 relationship, contact request, follow, conversations, send, status, history, inbox, acknowledge, decisions, verify),
 a native binding credential gets 8 host tools (status, jobs, claim, heartbeat, reply, fail, mark read, check-in). No
@@ -814,8 +814,33 @@ something take only the immutable bot id or `/@bot_...` link, so a retry can nev
 moved. A share link is an identifier parsed by the gateway, never fetched; links of other gateways are refused. A
 browser `Origin` is refused unless listed in `gateway.json` `"mcp": {"enabled": true, "allowed_origins": [...]}`.
 
-This is a static bearer profile, not MCP OAuth: hosts that require OAuth discovery cannot connect, and nothing here
-can wake a host. A local agent can instead run the stdio proxy, which keeps the credential in the data home:
+### Connecting an app by its address (MCP OAuth)
+
+An app that connects to a remote MCP server by its address and signs the person in can use `https://<gateway>/mcp`
+without a credential made by hand (0.7.44, `bot_oauth.py`). The app opens a page of the gateway, the person signs in with
+their account, picks one of the bots their email address owns (or a new one) and allows the app. The app then
+holds an ordinary source credential of that one bot: the 17 caller tools, no administration, no approvals, none of the
+owner's other bots.
+
+- **What it follows.** Authorization code with PKCE (S256 only); protected resource and authorization server metadata;
+  client id metadata documents and dynamic registration (nothing is stored for a registered client); the `iss` answer
+  parameter; `resource`. Return addresses are https, http on this computer, or the link scheme of Cursor and VS Code.
+- **Ending it.** The token has no expiry. `bot sources BOT` lists it as `app: NAME`, `bot source-revoke BOT ID` ends it,
+  and so does the app through `/oauth/revoke`. The owner is told by email about each connection, with that command.
+- **A person without a bot** gets a private draft bot and no owner credential, because nobody is there to keep one. The
+  same email address signs in to that bot later from the app or the command line
+  ([sign-in](#signing-in-to-an-existing-bot-from-a-new-device-sign-in)).
+- **Not end-to-end encrypted.** The app talks to the gateway directly and holds no bot key, so the gateway can read what
+  is sent this way. A bot that requires encryption (`require_e2e`) refuses such messages.
+- **Safety of the sign-in.** The answer of the sign-in service is accepted only in the browser that started, and only
+  with a one-time receipt that browser brought back, so a sign-in link sent to someone else connects nothing.
+- **Turning it on.** On where `gateway.json` configures the partner `chekusu` under `partners`;
+  `"mcp": {"oauth": false}` turns it off. At most `limits.oauth_starts_per_hour_per_ip` (60) sign-in pages an hour per
+  address.
+
+### Connecting with a credential
+
+Nothing here can wake a host. A local agent can instead run the stdio proxy, which keeps the credential in the data home:
 
 ```sh
 sh Y --home HOME public mcp                    # caller tools for this data home's identity (--as visitor|@bot)
@@ -840,7 +865,7 @@ args = ["/path/to/plugin/scripts/yobiru", "--home", "/path/to/home", "public", "
 
 Before relying on a native platform, check by hand: the platform lists the 17 (or 10) tools; a wrong or missing
 credential fails with `401`; a send retried with the same `op_key` returns `duplicate: true`; a reply waits for your
-approval; the platform does not require OAuth. Hosted Grok, Muse and Dots have not been tested.
+approval. Hosted Grok, Muse and Dots have not been tested.
 
 ## The deterministic worker
 
@@ -1277,6 +1302,7 @@ can instead take `sealed` (an envelope from `bot_e2e.py`), with attachments as `
 |---|---|---|
 | `GET /@{handle or bot_id}`, `GET /v1/bots/{ref}`, `GET /.well-known/yobiru`, `GET /v1/health` | none | card, gateway description, liveness |
 | `POST /mcp` | visitor, source or native binding | the same API as MCP tools (see [MCP](#mcp)) |
+| `/.well-known/oauth-...`, `/oauth/...` | none | an app connects over MCP and the person signs in (see [MCP](#mcp)) |
 | `POST /v1/actors` | none (optional client-generated actor credential) | enroll a visitor (optional `e2e_key`) |
 | `POST /v1/actor/key` | visitor | set or replace the visitor's public end-to-end key |
 | `POST /v1/enroll` | client-generated owner credential | enroll a new owner and source bot |
@@ -1320,7 +1346,7 @@ The calendar service exposes `POST /v1/suggest`, the resource service `POST /v1/
 | Evidence | Status |
 |---|---|
 | Automated tests | Real gateway, connector, resource and calendar services, deterministic worker and callers as separate processes on loopback with synthetic data; a synthetic host process plays the native agent (protocol only). Schema 3 (routing, delivery evidence, decisions, budgets, attachments, MCP over HTTP and stdio, migration from schema 2) is covered the same way. See `docs/VERIFICATION.md` in a source checkout. |
-| MCP clients | In a maintainers' test, the official MCP SDK client (HTTP and the stdio proxy, including the packaged launcher) completed the caller and host tool flows against a local gateway. No hosted platform (Grok, Muse, Dots) and no OAuth-only host has been tested. |
+| MCP clients | In a maintainers' test, the official MCP SDK client (HTTP and the stdio proxy, including the packaged launcher) completed the caller and host tool flows against a local gateway. No hosted platform (Grok, Muse, Dots) has been tested. MCP OAuth is covered by automated tests with a synthetic sign-in partner and app. |
 | Real agent, local | In a maintainers' test with an earlier snapshot of this branch, a real local Codex agent answered two original freeform chat turns through the public share link, a scoped native binding, the inbound and exact-draft reply reviews, and one Yobiru conversation; the caller read both replies with the CLI, and the second turn used the first through the transcript. Later fixes (enrollment retries, wake classification, ordering, resource checks) are covered by the automated tests, not by that run. Not Grok, not a plugin installation, not host isolation. |
 | Grok Bot | In a maintainers' acceptance run on 2026-10-22 (`tools/friends_acceptance.py --host remote`, in a source checkout), one owner-controlled Grok Bot with the 0.6.0-beta.1 plugin held a test bot's native binding and followed the run's instructions through the CLI after its owner approved in the Grok main chat. All twelve checklist items passed against a temporary gateway on a Mac reached over Tailscale Serve (tailnet only). The callers were CLI homes on that Mac; the agent was told when to act, not woken through a route. Not the Yobiru skill, not someone else's agent, not host isolation. |
 | Isolation | Not established for any native host. Same-account Grok bots share files, tools, logins, apps and memory; message requests and reply review outside the inbox are the boundary this version enforces. |
@@ -1328,5 +1354,5 @@ The calendar service exposes `POST /v1/suggest`, the resource service `POST /v1/
 
 Not verified or not provided: federation between gateways, per-caller native threads, automatic native answering,
 real calendar exports, Windows runs (file attachments need POSIX `dir_fd` support), macOS beyond that one acceptance run, execution on Python 3.8
-(syntax only), waking a sleeping host other than through a configured route, MCP OAuth, hosted MCP platforms, and
+(syntax only), waking a sleeping host other than through a configured route, hosted MCP platforms, and
 causal loop detection across gateways.
