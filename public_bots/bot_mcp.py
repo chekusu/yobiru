@@ -4,8 +4,8 @@
 Used by the gateway's Streamable HTTP endpoint (`POST /mcp`, JSON responses, no SSE) and by the local stdio proxy
 (`yobiru public mcp`). Supported protocol versions: 2025-11-25 and 2025-06-18. Methods: initialize, ping,
 tools/list and tools/call; notifications are accepted and ignored; no batches. There are no resources, prompts,
-sampling, elicitation, tasks or logging. Authentication is a static bearer credential of the gateway (a caller's,
-or a native binding's), not MCP OAuth.
+sampling, elicitation, tasks or logging. Authentication is a bearer credential of the gateway: a caller's or a native
+binding's, or the source credential an app got through MCP OAuth (bot_oauth.py).
 
 A tool is only a mapping onto the gateway's own API: the gateway runs the same handlers, authorization, limits and
 op-key deduplication as for its HTTP API. No tool takes a URL or a file path, none fetches anything, and none

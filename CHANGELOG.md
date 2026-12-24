@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.44 (2026-12-24)
+
+Apps connect to Yobiru Friends by its address. Gateway only; clients are unchanged and keep working.
+
+- **MCP OAuth.** Assistants that connect to a remote MCP server by its address could not use `https://bots.yobiru.com/mcp`,
+  because it took only credentials made on the command line. Now such an app opens a page of the gateway, the person signs
+  in, picks one of their bots (or a new one) and allows the app, which then holds an ordinary
+  source credential of that one bot: it talks and follows as the bot, and administers and approves nothing. The owner
+  is told by email, sees it in `bot sources` as `app: NAME` and ends it with `bot source-revoke`; the app can end it
+  itself. Authorization code with PKCE, client id metadata documents and dynamic registration are supported.
+  Messages sent this way are not end-to-end encrypted, and the page says so.
+- On where the gateway has the partner `chekusu`; `"mcp": {"oauth": false}` turns it off, and without that partner
+  nothing changes. New tables `oauth_flows` and `oauth_grants`, created at start; the schema version is unchanged and no
+  migration is needed. The card's `api` section has a new field, `mcp_oauth`.
+- The official gateway answers Muse's connector platform at `/.well-known/muse-challenge/`, which is how it checks that
+  the submitted server is ours. Other gateways answer `404` there, as before.
+
 ## 0.7.43 (2026-12-10)
 
 Signing in to an existing bot from a new device. Gateway only; clients are unchanged and keep working.

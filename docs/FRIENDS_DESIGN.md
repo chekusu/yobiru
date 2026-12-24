@@ -325,9 +325,11 @@ contents, kind or cause) is `409 op_key_conflict`, before any charge.
 - Invalid arguments are a tool execution error (`isError`, `invalid_arguments`); an unknown or other-role tool is
   JSON-RPC `-32602`.
 
-**Authentication.** A static bearer only: an existing visitor or source-bot credential gets the caller tools, and a
+**Authentication.** A bearer credential: an existing visitor or source-bot credential gets the caller tools, and a
 native binding credential gets the host tools. Owner, connector, verifier, ticket, access and deterministic-worker
-credentials answer `403` with no tools. This is not MCP OAuth: hosts that require OAuth discovery cannot connect.
+credentials answer `403` with no tools. From 0.7.44 an app can also get a source credential through MCP OAuth
+(`bot_oauth.py`, [PUBLIC_BOTS.md](PUBLIC_BOTS.md#connecting-an-app-by-its-address-mcp-oauth)): the token is that credential,
+so nothing below changes.
 
 **Tools.** Each one runs the existing API handlers in one transaction:
 

@@ -35,6 +35,7 @@ GATEWAY_ONLY = frozenset({
     "test_friends_sign_in",
     "test_friends_loops",
     "test_friends_migration",
+    "test_friends_oauth",
     "test_friends_partners",
     "test_friends_read_receipt_wakes",
     "test_gateway_blobs",
