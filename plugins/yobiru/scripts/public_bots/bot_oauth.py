@@ -59,6 +59,10 @@ PATHS = {
     "/oauth/token": ("POST",),
     "/oauth/revoke": ("POST",),
 }
+# What Meta's Muse connector platform asks the host of an MCP server to publish, at /.well-known/muse-challenge/TOKEN, to
+# show that whoever submitted it controls the host. Public, not a secret, and only for the official gateway.
+MUSE_CHALLENGE = "/.well-known/muse-challenge/"
+MUSE_TOKENS = {"https://bots.yobiru.com": "ee97f40ee88aee8cebab71ae618e4e843cfac9f07580945cf7ead516c0f3e004"}
 TABLES = (
     # One connection being made. The address and the partner's poll secret are sealed with the gateway's wake key,
     # and the row goes once it has expired.
@@ -286,6 +290,7 @@ class OAuth(object):
         self.secure = self.base.startswith("https://")
         self.cookie = "__Host-yobiru-connect" if self.secure else "yobiru-connect"
         self._clients, self._lock = {}, threading.Lock()
+        self.muse_token = MUSE_TOKENS.get(self.base)
 
     # ---- metadata
     def resource_metadata(self):
@@ -304,6 +309,23 @@ class OAuth(object):
 
     def challenge(self):
         return 'Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp", scope="%s"' % (self.base, SCOPE)
+
+    def muse_file(self, path):
+        """The file Muse looks for on this gateway's host, or None."""
+        if self.muse_token and path == MUSE_CHALLENGE + self.muse_token:
+            return ("muse-challenge=" + self.muse_token).encode("ascii")
+        return None
+
+    def send_file(self, handler, data):
+        handler._timer.cancel()
+        handler.send_response(200)
+        for name, value in (("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(data))),
+                            ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                            ("Connection", "close")):
+            handler.send_header(name, value)
+        handler.end_headers()
+        handler.wfile.write(data)
+        handler.close_connection = True
 
     # ---- clients
     def _seal(self, *parts):

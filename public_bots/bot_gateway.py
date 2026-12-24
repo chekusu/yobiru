@@ -6925,6 +6925,10 @@ def make_handler(api):
                         self.close_connection = True
                         raise Fail(405, "method_not_allowed")
                     return oauth.dispatch(self, path, url.query)
+                muse = oauth.muse_file(path) if oauth is not None and self.command == "GET" else None
+                if muse is not None:
+                    self._route = "oauth"
+                    return oauth.send_file(self, muse)
                 avatar = AVATAR_RE.match(path) if self.command == "GET" else None
                 if avatar is not None and not url.query:
                     return self.serve_avatar(avatar)

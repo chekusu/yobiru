@@ -278,6 +278,29 @@ class OAuthTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertIn("请联系网关的运营者", page)
 
+    def test_muse_finds_its_file_only_on_the_official_host(self):
+        base, token = next(iter(O.MUSE_TOKENS.items()))
+        path = O.MUSE_CHALLENGE + token
+        self.assertEqual(self.gw.raw("GET", path)[0], 404)
+        with tempfile.TemporaryDirectory(prefix="yobiru muse ") as tmp:
+            gw = FriendsGateway(Path(tmp))
+            secret, config = gw.home / "chekusu.secret", gw.home / "gateway.json"
+            secret.write_text(SECRET + "\n")
+            cfg = json.loads(config.read_text())
+            cfg.update(public_base_url=base, partners={"chekusu": {"secret_file": "chekusu.secret"}},
+                       mcp={"enabled": True, "allowed_origins": []})
+            config.write_text(json.dumps(cfg))
+            for private in (secret, config):
+                os.chmod(str(private), 0o600)
+            gw.start()
+            try:
+                status, hdrs, body = gw.raw("GET", path)
+                self.assertEqual((status, body), (200, ("muse-challenge=" + token).encode()))
+                self.assertEqual(hdrs["content-type"], "text/plain; charset=utf-8")
+                self.assertEqual([gw.raw("GET", other)[0] for other in (path + "0", O.MUSE_CHALLENGE)], [404, 404])
+            finally:
+                gw.stop()
+
 
 class ClientTests(unittest.TestCase):
     def test_return_addresses(self):

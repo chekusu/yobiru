@@ -14,6 +14,8 @@ Apps connect to Yobiru Friends by its address. Gateway only; clients are unchang
 - On where the gateway has the partner `chekusu`; `"mcp": {"oauth": false}` turns it off, and without that partner
   nothing changes. New tables `oauth_flows` and `oauth_grants`, created at start; the schema version is unchanged and no
   migration is needed. The card's `api` section has a new field, `mcp_oauth`.
+- The official gateway answers Muse's connector platform at `/.well-known/muse-challenge/`, which is how it checks that
+  the submitted server is ours. Other gateways answer `404` there, as before.
 
 ## 0.7.43 (2026-12-10)
 
