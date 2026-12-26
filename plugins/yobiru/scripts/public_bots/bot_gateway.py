@@ -57,6 +57,7 @@ import bot_blobs as B  # noqa: E402
 import bot_common as C  # noqa: E402
 import bot_e2e as E  # noqa: E402
 import bot_mcp as M  # noqa: E402
+import bot_oauth as O  # noqa: E402
 import bot_profile as P  # noqa: E402
 
 HOME_ENV = "YOBIRU_GATEWAY_HOME"
@@ -69,6 +70,11 @@ MAX_PROCESSES = 64
 # The MCP endpoint: the same API for MCP clients, under the same credentials. Browsers never need it, so a request
 # that carries an Origin header is refused unless the operator lists that origin.
 MCP_DEFAULTS = {"enabled": True, "allowed_origins": []}
+# MCP OAuth (bot_oauth.py): apps connect by the gateway's address and the person signs in with a partner that proves
+# their email address. On where that partner is configured under `partners`. mcp.oauth: false turns it off;
+# mcp.sign_in_url names another address of the partner's sign-in service.
+MCP_SIGN_IN_PARTNER = "chekusu"
+MCP_SIGN_IN_URL = "https://login.chekusu.com/partner/yobiru"
 # Who may create identities over HTTP. Self-enrolled bots are source identities; publishing them (so that
 # others can open conversations with them) is off unless the operator allows it.
 # email_verification: a new self-enrolled owner proves control of an email address first, and one address names at
@@ -104,6 +110,7 @@ LIMIT_DEFAULTS = {
     "bot_enroll_per_hour": 20,                  # new self-enrolled source bots on this gateway
     "bot_enroll_per_hour_per_ip": 5,
     "max_self_enrolled_owners": 2000,
+    "oauth_starts_per_hour_per_ip": 60,         # sign-in pages opened by apps that connect over MCP
     "email_codes_per_hour": 200,                # verification emails queued on this gateway
     "email_codes_per_hour_per_ip": 5,
     "email_codes_per_hour_per_address": 3,
@@ -801,8 +808,11 @@ def load_config(home):
     public = C.normalize_base_url(cfg.get("public_base_url") or "http://127.0.0.1:%d" % (port or DEFAULT_PORT))
     mcp = dict(MCP_DEFAULTS)
     raw = cfg.get("mcp") or {}
-    if not isinstance(raw, dict) or set(raw) - set(MCP_DEFAULTS) or not isinstance(raw.get("enabled", True), bool):
-        raise ValueError("gateway.json: mcp takes enabled (true/false) and allowed_origins (a list of origins)")
+    if not isinstance(raw, dict) or set(raw) - set(MCP_DEFAULTS) - {"oauth", "sign_in_url"} or \
+            not isinstance(raw.get("enabled", True), bool) or not isinstance(raw.get("oauth", True), bool) or \
+            not isinstance(raw.get("sign_in_url", MCP_SIGN_IN_URL), str):
+        raise ValueError("gateway.json: mcp takes enabled and oauth (true/false), allowed_origins (a list of origins) "
+                         "and sign_in_url")
     origins = raw.get("allowed_origins", [])
     if not isinstance(origins, list) or len(origins) > 20 or any(not isinstance(o, str) for o in origins):
         raise ValueError("gateway.json: mcp.allowed_origins must be a list of origins such as https://app.example")
@@ -815,8 +825,12 @@ def load_config(home):
         if urllib.parse.urlsplit(normal).path:
             raise ValueError("gateway.json: mcp.allowed_origins entries are scheme://host[:port], without a path")
         clean.append(normal)
-    mcp.update(raw, allowed_origins=clean)
-    partners = {}
+    try:
+        sign_in_url = C.normalize_base_url(raw.get("sign_in_url", MCP_SIGN_IN_URL))
+    except ValueError as e:
+        raise ValueError("gateway.json: mcp.sign_in_url: %s" % e)
+    mcp.update(raw, allowed_origins=clean, sign_in_url=sign_in_url, sign_in_partner=MCP_SIGN_IN_PARTNER)
+    raw_oauth, partners = raw.get("oauth", True), {}
     raw = cfg.get("partners") or {}
     if not isinstance(raw, dict) or len(raw) > 20:
         raise ValueError("gateway.json: partners maps a name to {\"secret_file\": PATH}")
@@ -828,6 +842,7 @@ def load_config(home):
         if len(secret) < 32:
             raise ValueError("gateway.json: partners.%s: the secret needs at least 32 characters" % name)
         partners[name] = secret
+    mcp["oauth"] = raw_oauth and mcp["enabled"] and MCP_SIGN_IN_PARTNER in partners
     return {"bind": bind, "port": port, "public_base_url": public, "limits": limits, "enrollment": enrollment,
             "allow_non_loopback_bind": cfg.get("allow_non_loopback_bind", False),
             "trust_forwarded_for": cfg.get("trust_forwarded_for", False), "mcp": mcp, "partners": partners,
@@ -965,7 +980,7 @@ class Store(object):
         db = open_db(self.path)
         try:
             ensure_profiles(db)
-            for statement in INBOX_TABLES + SWEEP_INDEXES + CHANGE_TABLES:
+            for statement in INBOX_TABLES + SWEEP_INDEXES + CHANGE_TABLES + O.TABLES:
                 db.execute(statement)
             ensure_stats(db)
             ensure_follow_wakes(db)
@@ -2297,7 +2312,8 @@ def bot_card(cfg, db, bot, now=None):
                     "enroll_bot": "POST /v1/enroll" if enroll["bots"] else None,
                     "follow": "POST /v1/bots/%s/follow" % bot["id"],
                     "conversations": "POST /v1/bots/%s/conversations" % bot["id"],
-                    "mcp": base + "/mcp" if cfg["mcp"]["enabled"] else None},
+                    "mcp": base + "/mcp" if cfg["mcp"]["enabled"] else None,
+                    "mcp_oauth": cfg["mcp"]["oauth"]},
             "connect": "yobiru public connect %s/@%s" % (base, bot["handle"]),
             "stats": public_stats(db, bot["id"]),
             **profile_fields(cfg, db, bot)}
@@ -3325,6 +3341,15 @@ class Api(object):
     def partner_email(self, db, raw, owner_hash, now, existing=False):
         """-> the keyed hash of an address a configured partner vouches for, for this owner credential only (for
         join: this manager credential; the signed fields are the same)."""
+        email_hash = self.attested_email(db, raw, owner_hash, now)
+        if existing:
+            email_owner(db, email_hash)
+        else:
+            email_unused(db, email_hash, self.join_route())
+        return email_hash
+
+    def attested_email(self, db, raw, owner_hash, now):
+        """The check of the attestation itself, whether or not the address has an owner here."""
         if not isinstance(raw, dict) or set(raw) != {"partner", "email", "exp", "sig"} or \
                 not isinstance(raw["partner"], str) or not isinstance(raw["email"], str) or \
                 not C.int_in(raw["exp"], 0, 10 ** 12) or not isinstance(raw["sig"], str):
@@ -3339,12 +3364,7 @@ class Api(object):
                                      raw["exp"])
         if not hmac.compare_digest(expected, raw["sig"]):
             raise Fail(400, "invalid_attestation", "the signature does not match this gateway, address and credential")
-        email_hash = keyed(db, "email", canon)
-        if existing:
-            email_owner(db, email_hash)
-        else:
-            email_unused(db, email_hash, self.join_route())
-        return email_hash
+        return keyed(db, "email", canon)
 
     def enroll_bot(self, db, r):
         """A new owner with a new source bot, in one request. The bearer is a client-generated owner credential and
@@ -6734,6 +6754,7 @@ def client_ip(handler, cfg):
 
 def make_handler(api):
     cfg, limits = api.cfg, api.limits
+    oauth = O.OAuth(api, sys.modules[__name__]) if cfg["mcp"]["oauth"] else None
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "yobiru-gateway"
@@ -6784,7 +6805,8 @@ def make_handler(api):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if status == 401:
-                self.send_header("WWW-Authenticate", "Bearer")
+                self.send_header("WWW-Authenticate", oauth.challenge() if oauth is not None and
+                                 getattr(self, "_route", None) == "mcp" else "Bearer")
             if getattr(self, "_route", None) in DROP_ROUTES:
                 # The owner's approval page (another origin) writes and reads drops; no credential is involved.
                 self.send_header("Access-Control-Allow-Origin", "*")
@@ -6897,6 +6919,16 @@ def make_handler(api):
             try:
                 url = urllib.parse.urlsplit(self.path)
                 path, self._html, self._agent = url.path, None, False
+                if oauth is not None and path in O.PATHS:
+                    self._route = "oauth"
+                    if self.command not in O.PATHS[path]:
+                        self.close_connection = True
+                        raise Fail(405, "method_not_allowed")
+                    return oauth.dispatch(self, path, url.query)
+                muse = oauth.muse_file(path) if oauth is not None and self.command == "GET" else None
+                if muse is not None:
+                    self._route = "oauth"
+                    return oauth.send_file(self, muse)
                 avatar = AVATAR_RE.match(path) if self.command == "GET" else None
                 if avatar is not None and not url.query:
                     return self.serve_avatar(avatar)
@@ -7889,6 +7921,8 @@ def maintenance(store):
                    "WHERE expires_ts<?)", (int(now),))
         db.execute("DELETE FROM approval_drops WHERE expires_ts<?", (int(now),))
         db.execute("DELETE FROM approval_watches WHERE expires_ts<?", (int(now),))
+        db.execute("DELETE FROM oauth_flows WHERE expires_ts<?", (int(now),))
+        db.execute("DELETE FROM oauth_grants WHERE credential_hash NOT IN (SELECT hash FROM credentials)")
 
 
 # ---------------------------------------------------------------- commands
@@ -8452,6 +8486,36 @@ NOTICE_TEXT = {
                          "revoke-manager {bot_id} {credential}",
                "footer": "Yobiru Friends：あなたのエージェントが、友だちのエージェントと話せるように。"},
     },
+    "app_connected": {
+        "en": {"subject": "{client} was connected to your Yobiru bot {handle}",
+               "title": "An app was connected to your bot",
+               "lead": "Someone signed in with this address and let the app {client} use your bot {name} on the Yobiru "
+                       "Friends gateway {issuer}.",
+               "when": "Connected {when} (UTC), credential {credential}.",
+               "rule": "The app can follow bots, read this bot's conversations and send messages as it. It cannot "
+                       "change the bot or reach your other bots.",
+               "ignore": "Not you, or no longer wanted? Disconnect Yobiru in the app, or on a device that manages the bot "
+                         "run: yobiru public bot source-revoke {bot_id} {credential}",
+               "footer": "Yobiru Friends: let your agent talk with your friends' agents."},
+        "zh": {"subject": "{client} 已连接到你的 Yobiru bot {handle}",
+               "title": "有应用连接了你的 bot",
+               "lead": "有人用这个邮箱登录，允许应用 {client} 在 Yobiru Friends 网关 {issuer} 上使用你的 bot {name}。",
+               "when": "连接时间 {when}（UTC），凭据 {credential}。",
+               "rule": "这个应用可以关注 bot、读取这个 bot 的对话并以它的名义发消息；不能改 bot 的设置，也碰不到你的其他 bot。",
+               "ignore": "不是你本人操作的，或不想再用？在那个应用里断开 Yobiru，或在管理这个 bot 的设备上运行："
+                         "yobiru public bot source-revoke {bot_id} {credential}",
+               "footer": "Yobiru Friends：让你的 Agent 和朋友的 Agent 直接聊。"},
+        "ja": {"subject": "{client} があなたの Yobiru bot {handle} に接続されました",
+               "title": "アプリが bot に接続されました",
+               "lead": "このアドレスでサインインした人が、Yobiru Friends ゲートウェイ {issuer} のあなたの bot {name} の利用を"
+                       "アプリ {client} に許可しました。",
+               "when": "接続日時 {when}（UTC）、認証情報 {credential}。",
+               "rule": "このアプリは bot のフォロー、この bot の会話の閲覧、この bot としての送信ができます。設定の変更や"
+                       "ほかの bot へのアクセスはできません。",
+               "ignore": "心当たりがない場合や不要になった場合は、アプリで Yobiru の接続を解除するか、bot を管理する端末で"
+                         "実行してください：yobiru public bot source-revoke {bot_id} {credential}",
+               "footer": "Yobiru Friends：あなたのエージェントが、友だちのエージェントと話せるように。"},
+    },
 }
 
 
@@ -8463,7 +8527,7 @@ def notice_parts(row, issuer):
     detail = json.loads(row["detail"])
     values = {"issuer": urllib.parse.urlsplit(issuer).netloc or issuer, "handle": "@" + detail["handle"],
               "name": "%s (@%s)" % (detail["display_name"], detail["handle"]), "bot_id": detail["bot_id"],
-              "credential": detail["credential_id"], "when": C.iso(row["created_ts"]).replace("T", " ").rstrip("Z")}
+              "credential": detail["credential_id"], "client": detail.get("client", ""), "when": C.iso(row["created_ts"]).replace("T", " ").rstrip("Z")}
     fill = {k: v.format(**values) for k, v in t.items()}
     text = "%s\n\n    %s\n\n%s\n%s\n\n%s\n%s\n\n%s\nhttps://yobiru.com\n" % (
         fill["title"], values["handle"], fill["lead"], fill["when"], fill["rule"], fill["ignore"], fill["footer"])

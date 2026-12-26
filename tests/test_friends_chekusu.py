@@ -44,10 +44,13 @@ class FakeChekusu:
                     fake.n += 1
                     rid = "req%019d" % fake.n
                     fake.requests[rid] = {"credentials": body["credentials"], "poll": "poll-%d" % fake.n,
-                                          "lang": body.get("lang"), "done": None}
+                                          "lang": body.get("lang"), "done": None,
+                                          "return_to": body.get("return_to"), "receipt": None}
                     return self.reply(201, {"ok": True, "id": rid, "poll_secret": "poll-%d" % fake.n,
                                             "code": "ABCD-%04d" % fake.n,
-                                            "sign_in_url": "https://login.chekusu.test/partner/yobiru/go/" + rid,
+                                            "sign_in_url": (
+                                                fake.url if body.get("return_to") else
+                                                "https://login.chekusu.test/partner/yobiru") + "/go/" + rid,
                                             "expires_at": "2099-01-01T00:00:00Z", "interval": 3})
                 rid = path.split("/")[2]
                 req = fake.requests.get(rid)
@@ -55,6 +58,8 @@ class FakeChekusu:
                     return self.reply(404, {"ok": False, "error": "expired"})
                 if req["done"] is None:
                     return self.reply(200, {"ok": True, "state": "pending"})
+                if req["receipt"] is not None and body.get("receipt") != req["receipt"]:
+                    return self.reply(403, {"ok": False, "error": "receipt_required"})
                 del fake.requests[rid]
                 return self.reply(200, {"ok": True, "state": "done", "attestations": req["done"]})
 
@@ -76,6 +81,9 @@ class FakeChekusu:
         req["done"] = {h: {"partner": "chekusu", "email": email, "exp": exp,
                            "sig": G.partner_signature(SECRET, self.audience, "chekusu", email, h, exp)}
                        for h in req["credentials"]}
+        # A request with a return address: the browser goes back with a receipt, and the poll needs it.
+        req["receipt"] = "receipt-%s" % rid if req["return_to"] else None
+        return req["receipt"]
 
     def stop(self):
         self.server.shutdown()
