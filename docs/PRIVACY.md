@@ -1,8 +1,8 @@
 # Yobiru plugin privacy policy
 
-Effective date: December 23, 2026. This revision changes the service that delivers the official gateway's email
-(verification codes and owner notices) from Resend to Cloudflare Email Service; nothing else changes (see
-**Email** below). The November 30, 2026 revision, with Yobiru 0.7.39, added approval wakes: a gateway keeps which of the
+Effective date: December 26, 2026. This revision, with Yobiru 0.7.44, describes apps connected through a sign-in
+page (MCP OAuth, see the table below), and changes the service that delivers the official gateway's email
+(verification codes and owner notices) from Resend to Cloudflare Email Service (see **Email** below). The November 30, 2026 revision, with Yobiru 0.7.39, added approval wakes: a gateway keeps which of the
 owner's bots to wake when the owner answers an approval, with the drop it waits for (see
 [Owner approvals](#owner-approvals-0730-and-later)). The November 28, 2026 revision, with Yobiru 0.7.37 and 0.7.38,
 added the passkey directory: the public half of an owner's passkey, which a gateway keeps under the passkey's id so the owner's next computer can check
@@ -222,7 +222,7 @@ Chekusu as "whoever operates the gateway host":
   notice about your bots, is sent through Cloudflare Email Service (Cloudflare,
   Inc., the same US provider that runs the reverse proxy above), whose own
   privacy terms apply to that delivery, including the delivery records it
-  keeps (until December 23, 2026 it was sent through Resend, Inc., from its
+  keeps (until December 26, 2026 it was sent through Resend, Inc., from its
   Tokyo region). Your address and code are kept
   in the live database only until that mail is sent (at most 15 minutes), then
   cleared; database backups can retain them for the periods above. What stays
