@@ -30,6 +30,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import heapq
 import hmac
 import json
 import multiprocessing
@@ -1126,6 +1127,26 @@ class _Tx(object):
 
 def canonical(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+
+
+def wire_json(obj):
+    """`obj` as the bytes of a response."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class WireJSON(object):
+    """A response that is encoded already, in chunks, so that a large one is never copied into one piece."""
+    CHUNK = 65536
+
+    def __init__(self):
+        self.chunks, self.size = [], 0
+
+    def add(self, data):
+        self.size += len(data)
+        if self.chunks and len(data) < self.CHUNK and len(self.chunks[-1]) < self.CHUNK:
+            self.chunks[-1] += data
+        else:
+            self.chunks.append(data)
 
 
 def stored_body(db, blobs, limits, obj, now):
@@ -4926,33 +4947,47 @@ class Api(object):
         return 200, {"ok": True, "conversations": out}
 
     def owner_conversation_get(self, db, r):
+        """The whole conversation, encoded message by message: a conversation with files is tens of megabytes, and
+        parsing and encoding it in one piece took hundreds, which the process then kept. At most one message is
+        parsed at a time, and only encoded bodies that go into this response are held."""
         status, view = self.owner_conversation_context(db, r)
-        rows = db.execute("SELECT * FROM messages WHERE conversation_id=? ORDER BY created_ts, rowid",
-                          (view["conversation_id"],))
         contact = contact_row(db, view["bot_id"], view["actor_id"])
-        view["messages"] = [owner_message_view(m, contact) for m in rows]
-
-        def wire_size(value):
-            return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-
+        messages, bodies, largest = [], {}, []
+        used = len(wire_json(dict(view, messages=[])))
         # Keep the complete ordered message list for older clients, which cannot follow history pages.
         # Only overflowing bodies move to individual owner-only responses; no admission/reveal occurs.
-        used = wire_size(view)
-        if used > C.MAX_RESPONSE_BYTES:
-            bodies = sorted(((wire_size(m[part]), i, part) for i, m in enumerate(view["messages"])
-                             for part in ("content", "result", "draft") if m.get(part)), reverse=True)
-            for size, i, part in bodies:
-                message = view["messages"][i]
+        for i, row in enumerate(db.execute("SELECT * FROM messages WHERE conversation_id=? ORDER BY created_ts, rowid",
+                                           (view["conversation_id"],))):
+            message = owner_message_view(row, contact)
+            for rank, part in enumerate(("result", "draft", "content")):
+                if message.get(part):
+                    body = bodies[i, part] = wire_json(message[part])
+                    message[part] = None
+                    used += len(body) - len(b"null")
+                    heapq.heappush(largest, (-len(body), -i, rank, part))
+            messages.append(message)
+            used += len(wire_json(message)) + bool(i)
+            # Linking the largest bodies as soon as they do not fit links the same ones as looking at all of them
+            # at the end: a body that is too much for the messages so far is too much for more messages.
+            while used > C.MAX_RESPONSE_BYTES:
+                if not largest:
+                    raise Fail(413, "conversation_metadata_too_large",
+                               "this conversation's metadata exceeds the response limit")
+                _, n, _, part = heapq.heappop(largest)
+                linked = messages[-n]
                 link = "/v1/owner/conversations/%s/messages/%s/%s" % (
-                    view["conversation_id"], message["message_id"], part)
-                message[part] = None
-                message[part + "_url"] = link
-                used += wire_size({part + "_url": link}) - 1 + len("null") - size
-                if used <= C.MAX_RESPONSE_BYTES:
-                    break
-            if used > C.MAX_RESPONSE_BYTES:
-                raise Fail(413, "conversation_metadata_too_large", "this conversation's metadata exceeds the response limit")
-        return status, view
+                    view["conversation_id"], linked["message_id"], part)
+                linked[part + "_url"] = link
+                used += len(wire_json({part + "_url": link})) - 1 + len(b"null") - len(bodies.pop((-n, part)))
+        out = WireJSON()
+        out.add(wire_json(view)[:-1] + b',"messages":[')
+        for i, message in enumerate(messages):
+            for j, (key, value) in enumerate(message.items()):
+                out.add((b"," if j else b",{" if i else b"{") + wire_json(key) + b":")
+                out.add(bodies.pop((i, key), None) or wire_json(value))
+            out.add(b"}")
+        out.add(b"]}")
+        return status, out
 
     def owner_conversation_context(self, db, r):
         """Owner reply identity/key context and continuation anchor, independent of history bodies."""
@@ -6798,10 +6833,10 @@ def make_handler(api):
                 pass
 
         def reply(self, status, obj, extra=None):
-            body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            chunks = obj.chunks if isinstance(obj, WireJSON) else [wire_json(obj)]
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(sum(len(c) for c in chunks)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if status == 401:
@@ -6815,7 +6850,8 @@ def make_handler(api):
             self.send_header("Connection", "close")
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(body)
+                for chunk in chunks:
+                    self.wfile.write(chunk)
             self.close_connection = True
 
         def do_GET(self):

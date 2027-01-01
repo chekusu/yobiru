@@ -53,9 +53,12 @@ class SealedOwnerConversationTests(E2ECase):
             request.params, request.now = {"cid": cid}, C.now_ts()
             request.subject = api.authenticate(db, ("owner",), self.gw.owner_token, request.now)
             with patch.object(C, "MAX_RESPONSE_BYTES", budget):
-                status, bounded = api.owner_conversation_get(db, request)
+                status, encoded = api.owner_conversation_get(db, request)
         self.assertEqual(200, status)
-        self.assertLessEqual(len(json.dumps(bounded, ensure_ascii=False, separators=(",", ":")).encode()), budget)
+        wire = b"".join(encoded.chunks)
+        self.assertEqual(len(wire), encoded.size)
+        self.assertLessEqual(len(wire), budget)
+        bounded = json.loads(wire)
         self.assertEqual(mids, [m["message_id"] for m in bounded["messages"]])
         links = [m[part + "_url"] for m in bounded["messages"] for part in ("content", "result", "draft")
                  if m.get(part + "_url")]

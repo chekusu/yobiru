@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.45 (2027-01-01)
+
+Reading a large conversation no longer grows the gateway's memory. Gateway only; clients are unchanged and keep working.
+
+- `GET /v1/owner/conversations/{cid}` read every body of the conversation into memory at once and encoded the answer
+  several times. For a conversation with many files that took hundreds of megabytes, and the request process kept much
+  of it. Now it handles one message at a time and holds only the bodies that go into the answer.
+- The answer is byte for byte the same: the complete message list, with the largest bodies as links above 24 MiB.
+  No schema change, no migration.
+
 ## 0.7.44 (2026-12-24)
 
 Apps connect to Yobiru Friends by its address. Gateway only; clients are unchanged and keep working.
